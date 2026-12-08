@@ -847,8 +847,14 @@
                 }
             });
 
+            let invoiceGenerationInProgress = false;
+
             $(document).on('click', '#generateInvoice', function(e) {
                 e.preventDefault();
+
+                if (invoiceGenerationInProgress) {
+                    return;
+                }
 
                 let selected = [];
                 $('.row-checkbox:checked').each(function() {
@@ -874,6 +880,15 @@
                 console.log(selected.join(','));
 
                 if (confirm('Are you sure you want to Create Invoice for selected/all records?')) {
+                    invoiceGenerationInProgress = true;
+                    $('#generateInvoice')
+                        .prop('disabled', true)
+                        .addClass('disabled')
+                        .attr('aria-disabled', 'true')
+                        .each(function() {
+                            $(this).data('original-text', $(this).html()).html('<i class="fa fa-spinner fa-spin"></i> Generating...');
+                        });
+
                     $.ajax({
                         url: '{{ route('generate.invoice') }}', // Your Laravel route
                         method: 'POST',
@@ -897,7 +912,19 @@
                             alert('An error occurred while generating the invoice.');
                             console.error(error);
                             console.error(xhr.responseText);
-                            // location.reload();
+                        },
+                        complete: function() {
+                            invoiceGenerationInProgress = false;
+                            $('#generateInvoice')
+                                .prop('disabled', false)
+                                .removeClass('disabled')
+                                .removeAttr('aria-disabled')
+                                .each(function() {
+                                    const originalText = $(this).data('original-text');
+                                    if (originalText) {
+                                        $(this).html(originalText);
+                                    }
+                                });
                         }
                     });
                 }

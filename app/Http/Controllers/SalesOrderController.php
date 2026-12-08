@@ -3051,6 +3051,26 @@ class SalesOrderController extends Controller
             (int) $warehouseId,
         ]);
     }
+
+    private function invoiceGroupKey(SalesOrderProduct $detail, $warehouseId, Request $request): string
+    {
+        $key = implode('|', [
+            trim((string) ($detail->tempOrder?->po_number ?? '')),
+            trim((string) ($detail->customer?->facility_name ?? '')),
+            (string) ($warehouseId ?? ''),
+        ]);
+
+        if ($request->filled('brand')) {
+            $key .= '|' . trim((string) ($detail->product?->brand ?? ''));
+        }
+
+        if ($request->filled('client_name')) {
+            $key .= '|' . trim((string) ($detail->customer?->client_name ?? ''));
+        }
+
+        return $key;
+    }
+
     public function generateInvoice(Request $request)
     {
         try {
@@ -3061,8 +3081,10 @@ class SalesOrderController extends Controller
                 $ids = [];
             }
 
-            // Validate sales order exists
-            $salesOrder = SalesOrder::findOrFail($request->order_id);
+            // Lock the order for the whole generation transaction. This prevents
+            // two users/retries from generating the same order concurrently.
+            DB::beginTransaction();
+            $salesOrder = SalesOrder::whereKey($request->order_id)->lockForUpdate()->firstOrFail();
 
             // Build query with eager loading (including warehouseAllocations for grouping)
             $salesOrderDetails = SalesOrderProduct::with(['tempOrder', 'customer', 'product', 'warehouseAllocations.warehouse'])
@@ -3097,10 +3119,10 @@ class SalesOrderController extends Controller
 
             // Validate we have records to process
             if ($salesOrderDetails->isEmpty()) {
+                DB::rollBack();
+
                 return redirect()->back()->with('error', 'No sales order details found matching the criteria.');
             }
-
-            DB::beginTransaction();
 
             // A logical invoice line is identified by the same fields used by
             // packaging: customer, SKU, item code, PO, facility, warehouse.
@@ -3146,21 +3168,7 @@ class SalesOrderController extends Controller
                         continue; // Skip already invoiced allocations
                     }
 
-                    // Build dynamic grouping key: po_number + facility_name
-                    // $groupKey = $poNumber . '|' . $facilityName;
-                    // This keeps same-customer allocations split into separate invoices per warehouse.
-                    $groupKey = $poNumber . '|' . $facilityName . '|' . ($allocation->warehouse_id ?? '');
-
-
-                    if ($request->filled('brand')) {
-                        $brand = $detail->product->brand ?? '';
-                        $groupKey .= '|' . $brand;
-                    }
-
-                    if ($request->filled('client_name')) {
-                        $clientName = $detail->customer?->client_name ?? '';
-                        $groupKey .= '|' . $clientName;
-                    }
+                    $groupKey = $this->invoiceGroupKey($detail, $allocation->warehouse_id, $request);
 
                     $lineKey = $this->invoiceBusinessLineKey($detail, $allocation->warehouse_id);
 
@@ -3190,9 +3198,26 @@ class SalesOrderController extends Controller
                 return redirect()->back()->with('error', 'No valid records found to generate invoices.');
             }
 
-            $timestamp = time();
             $invoiceCounter = 0;
             $generatedInvoices = [];
+
+            // Reuse an existing invoice group when this order is generated in
+            // multiple partial requests.
+            $existingInvoicesByGroup = [];
+            Invoice::where('sales_order_id', $salesOrder->id)
+                ->with(['details.salesOrderProduct.tempOrder', 'details.salesOrderProduct.customer', 'details.salesOrderProduct.product'])
+                ->get()
+                ->each(function (Invoice $existingInvoice) use (&$existingInvoicesByGroup, $request) {
+                    foreach ($existingInvoice->details as $existingDetail) {
+                        $detail = $existingDetail->salesOrderProduct;
+                        if (! $detail || ! $detail->tempOrder || ! $detail->customer) {
+                            continue;
+                        }
+
+                        $groupKey = $this->invoiceGroupKey($detail, $existingDetail->warehouse_id, $request);
+                        $existingInvoicesByGroup[$groupKey] ??= $existingInvoice;
+                    }
+                });
 
             foreach ($invoicesGroup as $groupKey => $invoiceData) {
                 // Reset total for this invoice
@@ -3222,6 +3247,8 @@ class SalesOrderController extends Controller
                 // // $invoiceNumber = "INV-{$yearMonth}-{$newNumber}";
                 // $invoiceNumber = 'INV-' . $timestamp . '-' . $newNumber;
 
+                $invoice = $existingInvoicesByGroup[$groupKey] ?? null;
+                if (! $invoice) {
                 $lastInvoice = Invoice::where('invoice_number', 'LIKE', 'IIPL-%')
                     ->lockForUpdate()
                     ->orderBy('id', 'desc')
@@ -3255,6 +3282,7 @@ class SalesOrderController extends Controller
                 $invoice->total_amount = 0; // Will update after calculating
                 $invoice->po_number = $poNumber;
                 $invoice->save();
+                }
 
                 // Process invoice details
                 // Merge multiple warehouse allocation batches for the same sales_order_product into one invoice row.
@@ -3316,11 +3344,20 @@ class SalesOrderController extends Controller
                     $taxable_amount += $lineTaxAmount;
                 }
 
-                // Update invoice with calculated total
-                $invoice->taxable_amount = $invoiceTotal;
-                $invoice->tax_amount = $taxable_amount;
-                $invoice->total_amount = $invoiceTotal + $taxable_amount;
-                $invoice->balance_due = $invoiceTotal + $taxable_amount;
+                // Recalculate from all invoice lines, including lines already
+                // present when a partial generation reuses this invoice.
+                $invoiceDetails = InvoiceDetails::where('invoice_id', $invoice->id)->get();
+                $invoiceSubtotal = (float) $invoiceDetails->sum('amount');
+                $invoiceTax = (float) $invoiceDetails->sum(fn ($row) => (float) $row->total_price - (float) $row->amount);
+                $invoiceTotal = $invoiceSubtotal + $invoiceTax;
+                $paidAmount = (float) $invoice->payments()->sum('amount');
+                $invoice->subtotal = $invoiceSubtotal;
+                $invoice->taxable_amount = $invoiceSubtotal;
+                $invoice->tax_amount = $invoiceTax;
+                $invoice->total_amount = $invoiceTotal;
+                $invoice->paid_amount = $paidAmount;
+                $invoice->balance_due = $invoiceTotal - $paidAmount;
+                $invoice->payment_status = $paidAmount <= 0 ? 'unpaid' : ($invoice->balance_due <= 0 ? 'paid' : 'partial');
                 $invoice->save();
 
                 $generatedInvoices[] = $invoice->id;
