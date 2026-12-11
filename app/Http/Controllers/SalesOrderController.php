@@ -3071,6 +3071,100 @@ class SalesOrderController extends Controller
         return $key;
     }
 
+    private function invoiceGenerationDetails(Request $request, SalesOrder $salesOrder)
+    {
+        $ids = $request->filled('ids')
+            ? (is_array($request->ids) ? $request->ids : explode(',', $request->ids))
+            : [];
+
+        $query = SalesOrderProduct::with(['tempOrder', 'customer', 'product', 'warehouseAllocations.warehouse'])
+            ->where('sales_order_id', $salesOrder->id);
+
+        if (! empty($ids)) {
+            $query->whereIn('id', $ids);
+        }
+
+        if ($request->filled('brand')) {
+            $query->whereHas('product', fn ($q) => $q->where('brand', $request->brand));
+        }
+
+        if ($request->filled('shipping_status')) {
+            $query->whereHas('warehouseAllocations', fn ($q) => $q->where('shipping_status', $request->shipping_status));
+        }
+
+        if ($request->filled('po_number')) {
+            $query->whereHas('tempOrder', fn ($q) => $q->where('po_number', $request->po_number));
+        }
+
+        return $query->orderBy('id')->get();
+    }
+
+    private function existingInvoiceLineMap(SalesOrder $salesOrder): array
+    {
+        $lineMap = [];
+
+        InvoiceDetails::whereHas('invoice', function ($query) use ($salesOrder) {
+            $query->where('sales_order_id', $salesOrder->id);
+        })->with(['invoice', 'salesOrderProduct.tempOrder'])->get()->each(function ($invoiceDetail) use (&$lineMap) {
+            $detail = $invoiceDetail->salesOrderProduct;
+            if ($detail && $detail->tempOrder && $invoiceDetail->invoice) {
+                $lineMap[$this->invoiceBusinessLineKey($detail, $invoiceDetail->warehouse_id)] = [
+                    'id' => $invoiceDetail->invoice->id,
+                    'number' => $invoiceDetail->invoice->invoice_number,
+                ];
+            }
+        });
+
+        return $lineMap;
+    }
+
+    public function previewGenerateInvoice(Request $request)
+    {
+        $request->validate([
+            'order_id' => 'required|integer|exists:sales_orders,id',
+        ]);
+
+        $salesOrder = SalesOrder::findOrFail($request->order_id);
+        $details = $this->invoiceGenerationDetails($request, $salesOrder);
+        $existingLineMap = $this->existingInvoiceLineMap($salesOrder);
+        $seenLineKeys = [];
+        $newGroups = [];
+        $existingInvoices = [];
+
+        foreach ($details as $detail) {
+            if (! $detail->customer || ! $detail->tempOrder || ! $detail->product) {
+                continue;
+            }
+
+            foreach ($detail->warehouseAllocations as $allocation) {
+                if ($allocation->shipping_status !== 'shipped' || $allocation->invoice_status === 'completed') {
+                    continue;
+                }
+
+                $lineKey = $this->invoiceBusinessLineKey($detail, $allocation->warehouse_id);
+                if (isset($existingLineMap[$lineKey])) {
+                    $existingInvoices[$existingLineMap[$lineKey]['id']] = $existingLineMap[$lineKey]['number'];
+                    continue;
+                }
+
+                if (isset($seenLineKeys[$lineKey])) {
+                    continue;
+                }
+
+                $seenLineKeys[$lineKey] = true;
+                $groupKey = $this->invoiceGroupKey($detail, $allocation->warehouse_id, $request);
+                $newGroups[$groupKey] = true;
+            }
+        }
+
+        return response()->json([
+            'existing_invoice_count' => count($existingInvoices),
+            'existing_invoice_numbers' => array_values($existingInvoices),
+            'new_invoice_count' => count($newGroups),
+            'new_line_count' => count($seenLineKeys),
+        ]);
+    }
+
     public function generateInvoice(Request $request)
     {
         try {

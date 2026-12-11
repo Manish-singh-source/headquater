@@ -879,55 +879,80 @@
 
                 console.log(selected.join(','));
 
-                if (confirm('Are you sure you want to Create Invoice for selected/all records?')) {
-                    invoiceGenerationInProgress = true;
-                    $('#generateInvoice')
-                        .prop('disabled', true)
-                        .addClass('disabled')
-                        .attr('aria-disabled', 'true')
-                        .each(function() {
-                            $(this).data('original-text', $(this).html()).html('<i class="fa fa-spinner fa-spin"></i> Generating...');
-                        });
+                const requestData = {
+                    _token: '{{ csrf_token() }}',
+                    _method: 'POST',
+                    order_id: '{{ $salesOrder->id }}',
+                    brand: brand,
+                    po_number: poNumber,
+                    shipping_status: shippingStatus,
+                    ids: selected.join(',')
+                };
 
-                    $.ajax({
-                        url: '{{ route('generate.invoice') }}', // Your Laravel route
-                        method: 'POST',
-                        data: {
-                            _token: '{{ csrf_token() }}',
-                            _method: 'POST',
-                            order_id: '{{ $salesOrder->id }}',
-                            brand: brand,
-                            po_number: poNumber,
-                            shipping_status: shippingStatus,
-                            ids: selected.join(',')
-                        },
-                        success: function(response) {
-                            // Handle success (e.g., show a message or update UI)
-                            alert('Invoice generated successfully!');
-                            console.log(response);
-                            location.reload();
-                        },
-                        error: function(xhr, status, error) {
-                            // Handle error
-                            alert('An error occurred while generating the invoice.');
-                            console.error(error);
-                            console.error(xhr.responseText);
-                        },
-                        complete: function() {
-                            invoiceGenerationInProgress = false;
-                            $('#generateInvoice')
-                                .prop('disabled', false)
-                                .removeClass('disabled')
-                                .removeAttr('aria-disabled')
-                                .each(function() {
-                                    const originalText = $(this).data('original-text');
-                                    if (originalText) {
-                                        $(this).html(originalText);
-                                    }
-                                });
+                $.ajax({
+                    url: '{{ route('preview.generate.invoice') }}',
+                    method: 'POST',
+                    data: requestData,
+                    success: function(preview) {
+                        let message = `Invoice check complete.\n\n` +
+                            `New invoices to be created: ${preview.new_invoice_count}`;
+
+                        if (preview.existing_invoice_count > 0) {
+                            message += `\nAlready existing invoices: ${preview.existing_invoice_count}` +
+                                `\nInvoice numbers: ${preview.existing_invoice_numbers.join(', ')}` +
+                                `\n\nThese existing invoices will not be duplicated.`;
                         }
-                    });
-                }
+
+                        message += `\n\nDo you want to continue?`;
+
+                        if (!confirm(message)) {
+                            return;
+                        }
+
+                        invoiceGenerationInProgress = true;
+                        $('#generateInvoice')
+                            .prop('disabled', true)
+                            .addClass('disabled')
+                            .attr('aria-disabled', 'true')
+                            .each(function() {
+                                $(this).data('original-text', $(this).html()).html('<i class="fa fa-spinner fa-spin"></i> Generating...');
+                            });
+
+                        $.ajax({
+                            url: '{{ route('generate.invoice') }}',
+                            method: 'POST',
+                            data: requestData,
+                            success: function(response) {
+                                alert('Invoice generation completed successfully.');
+                                console.log(response);
+                                location.reload();
+                            },
+                            error: function(xhr, status, error) {
+                                alert('An error occurred while generating the invoice.');
+                                console.error(error);
+                                console.error(xhr.responseText);
+                            },
+                            complete: function() {
+                                invoiceGenerationInProgress = false;
+                                $('#generateInvoice')
+                                    .prop('disabled', false)
+                                    .removeClass('disabled')
+                                    .removeAttr('aria-disabled')
+                                    .each(function() {
+                                        const originalText = $(this).data('original-text');
+                                        if (originalText) {
+                                            $(this).html(originalText);
+                                        }
+                                    });
+                            }
+                        });
+                    },
+                    error: function(xhr, status, error) {
+                        alert('Unable to check existing invoices before generation.');
+                        console.error(error);
+                        console.error(xhr.responseText);
+                    }
+                });
             });
         });
     </script>

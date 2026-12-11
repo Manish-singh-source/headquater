@@ -230,6 +230,7 @@ Route::middleware(['auth'])->group(function () {
         Route::post('/send-to-packaging', 'sendToPackaging')->name('send.to.packaging');
 
         // Step 5: generate invoice where status is shipped.
+        Route::post('/preview-generate-invoice', 'previewGenerateInvoice')->name('preview.generate.invoice');
         Route::post('/generate-invoice', 'generateInvoice')->name('generate.invoice');
 
         // Release blocked quantity
