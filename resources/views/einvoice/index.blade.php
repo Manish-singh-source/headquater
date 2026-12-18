@@ -46,7 +46,7 @@
                                 <table id="example" class="table table-striped table-hover">
                                     <thead class="table-light">
                                         <tr>
-                                            <th style="width:40px;"><input class="form-check-input" type="checkbox" id="selectAllSales"></th>
+                                            <th style="width:40px;"><input class="form-check-input" type="checkbox" id="selectAllEInvoices" aria-label="Select all e-invoices" onclick="event.stopPropagation()"></th>
                                             <th>Sales&nbsp;Order&nbsp;ID</th>
                                             <th>Client&nbsp;Name</th>
                                             <th>Invoice&nbsp;No</th>
@@ -107,39 +107,100 @@
     <script>
         $(document).ready(function() {
             var table = $('#example').DataTable();
+            var selectedEInvoiceIds = new Set();
 
-            function updateBulkDownloadButton() {
-                $('#bulkEInvoiceDownload').prop('disabled', $('#example tbody .einvoice-select:checked').length === 0);
+            function getVisibleEInvoiceCheckboxes() {
+                return $(table.rows({ page: 'current' }).nodes()).find('.einvoice-select');
             }
 
-            $('#selectAllSales').on('change', function() {
-                $('#example tbody .einvoice-select').prop('checked', $(this).prop('checked'));
+            function updateBulkDownloadButton() {
+                $('#bulkEInvoiceDownload').prop('disabled', selectedEInvoiceIds.size === 0);
+            }
+
+            $('#selectAllEInvoices').on('change', function() {
+                getVisibleEInvoiceCheckboxes().each(function() {
+                    this.checked = $('#selectAllEInvoices').prop('checked');
+
+                    if (this.checked) {
+                        selectedEInvoiceIds.add(this.value);
+                    } else {
+                        selectedEInvoiceIds.delete(this.value);
+                    }
+                });
+
                 updateBulkDownloadButton();
             });
 
             $('#example tbody').on('change', '.einvoice-select', function() {
-                var totalCheckboxes = $('#example tbody .einvoice-select').length;
-                var checkedCheckboxes = $('#example tbody .einvoice-select:checked').length;
-                $('#selectAllSales').prop('checked', totalCheckboxes > 0 && totalCheckboxes === checkedCheckboxes);
+                if (this.checked) {
+                    selectedEInvoiceIds.add(this.value);
+                } else {
+                    selectedEInvoiceIds.delete(this.value);
+                }
+
+                var checkboxes = getVisibleEInvoiceCheckboxes();
+                $('#selectAllEInvoices').prop('checked', checkboxes.length > 0 && checkboxes.filter(':checked').length === checkboxes.length);
                 updateBulkDownloadButton();
             });
 
             table.on('draw', function() {
-                $('#selectAllSales').prop('checked', false);
+                $(table.rows().nodes()).find('.einvoice-select').each(function() {
+                    this.checked = selectedEInvoiceIds.has(this.value);
+                });
+
+                var checkboxes = getVisibleEInvoiceCheckboxes();
+                $('#selectAllEInvoices').prop('checked', checkboxes.length > 0 && checkboxes.filter(':checked').length === checkboxes.length);
                 updateBulkDownloadButton();
             });
 
-            $('#bulkEInvoiceDownloadForm').on('submit', function() {
-                var selectedIds = $('#example tbody .einvoice-select:checked').map(function() {
-                    return this.value;
-                }).get();
+            $('#bulkEInvoiceDownloadForm').on('submit', async function(event) {
+                event.preventDefault();
+
+                var selectedIds = Array.from(selectedEInvoiceIds);
                 var inputContainer = $('#selectedEInvoiceIds').empty();
+                var button = $('#bulkEInvoiceDownload');
+                var originalButtonHtml = button.html();
 
-                selectedIds.forEach(function(id) {
-                    $('<input>', { type: 'hidden', name: 'einvoice_ids[]', value: id }).appendTo(inputContainer);
-                });
+                $('<input>', {
+                    type: 'hidden',
+                    name: 'einvoice_ids',
+                    value: JSON.stringify(selectedIds)
+                }).appendTo(inputContainer);
 
-                return selectedIds.length > 0;
+                if (selectedIds.length === 0) {
+                    return;
+                }
+
+                button.prop('disabled', true).html('<i class="bx bx-loader-alt bx-spin me-1"></i>Preparing ZIP...');
+
+                try {
+                    var response = await fetch(this.action, {
+                        method: 'POST',
+                        body: new FormData(this),
+                        headers: { 'Accept': 'application/zip' }
+                    });
+
+                    if (!response.ok) {
+                        throw new Error('The ZIP download could not be created.');
+                    }
+
+                    var blob = await response.blob();
+                    var downloadUrl = URL.createObjectURL(blob);
+                    var downloadLink = document.createElement('a');
+                    var contentDisposition = response.headers.get('Content-Disposition') || '';
+                    var fileNameMatch = contentDisposition.match(/filename="?([^";]+)"?/i);
+
+                    downloadLink.href = downloadUrl;
+                    downloadLink.download = fileNameMatch ? fileNameMatch[1] : 'E-Invoices.zip';
+                    document.body.appendChild(downloadLink);
+                    downloadLink.click();
+                    downloadLink.remove();
+                    URL.revokeObjectURL(downloadUrl);
+                } catch (error) {
+                    alert(error.message);
+                } finally {
+                    button.prop('disabled', false).html(originalButtonHtml);
+                }
             });
         });
     </script>

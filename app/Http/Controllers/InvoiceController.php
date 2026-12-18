@@ -321,10 +321,47 @@ class InvoiceController extends Controller
         return $pdf;
     }
 
+    private function getStoredEInvoicePdfContents(EInvoice $eInvoice): ?string
+    {
+        $storedPdf = trim((string) $eInvoice->einvoice_pdf);
+
+        if ($storedPdf === '') {
+            return null;
+        }
+
+        if (str_starts_with($storedPdf, '%PDF')) {
+            return $storedPdf;
+        }
+
+        if (filter_var($storedPdf, FILTER_VALIDATE_URL)) {
+            $response = Http::timeout(30)->get($storedPdf);
+
+            if ($response->successful() && str_starts_with($response->body(), '%PDF')) {
+                return $response->body();
+            }
+        }
+
+        $decodedPdf = base64_decode($storedPdf, true);
+
+        return $decodedPdf !== false && str_starts_with($decodedPdf, '%PDF')
+            ? $decodedPdf
+            : null;
+    }
+
     public function downloadBulkEInvoicePdfs(Request $request)
     {
+        set_time_limit(0);
+
+        if (is_string($request->input('einvoice_ids'))) {
+            $decodedIds = json_decode($request->input('einvoice_ids'), true);
+
+            if (is_array($decodedIds)) {
+                $request->merge(['einvoice_ids' => $decodedIds]);
+            }
+        }
+
         $validated = $request->validate([
-            'einvoice_ids' => ['required', 'array', 'min:1', 'max:50'],
+            'einvoice_ids' => ['required', 'array', 'min:1'],
             'einvoice_ids.*' => ['required', 'integer', 'distinct', 'exists:e_invoices,id'],
         ]);
 
@@ -344,12 +381,46 @@ class InvoiceController extends Controller
             abort(500, 'Unable to create e-invoice archive.');
         }
 
+        $storedPdfContents = [];
+        $storedPdfUrls = [];
+
+        foreach ($eInvoices as $eInvoice) {
+            $storedPdf = trim((string) $eInvoice->einvoice_pdf);
+
+            if (filter_var($storedPdf, FILTER_VALIDATE_URL)) {
+                $storedPdfUrls[$eInvoice->id] = $storedPdf;
+            } else {
+                $storedPdfContents[$eInvoice->id] = $this->getStoredEInvoicePdfContents($eInvoice);
+            }
+        }
+
+        if ($storedPdfUrls !== []) {
+            $storedPdfResponses = Http::pool(function ($pool) use ($storedPdfUrls) {
+                foreach ($storedPdfUrls as $eInvoiceId => $storedPdfUrl) {
+                    $pool->as((string) $eInvoiceId)->timeout(30)->get($storedPdfUrl);
+                }
+            });
+
+            foreach ($storedPdfUrls as $eInvoiceId => $storedPdfUrl) {
+                $response = $storedPdfResponses[(string) $eInvoiceId] ?? null;
+
+                if ($response && $response->successful() && str_starts_with($response->body(), '%PDF')) {
+                    $storedPdfContents[$eInvoiceId] = $response->body();
+                }
+            }
+        }
+
         try {
             foreach ($eInvoices as $eInvoice) {
                 $invoiceNo = $eInvoice->invoice->invoice_number ?? $eInvoice->id;
                 $fileName = 'E-Invoice-'.$invoiceNo.'-'.$eInvoice->id.'.pdf';
+                $pdfContents = $storedPdfContents[$eInvoice->id] ?? null;
 
-                if (! $zip->addFromString($fileName, $this->buildEInvoicePdf($eInvoice)->output())) {
+                if ($pdfContents === null) {
+                    $pdfContents = $this->buildEInvoicePdf($eInvoice)->output();
+                }
+
+                if (! $zip->addFromString($fileName, $pdfContents)) {
                     throw new \RuntimeException('Unable to add an e-invoice PDF to the archive.');
                 }
             }
