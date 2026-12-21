@@ -46,7 +46,7 @@
                                 <table id="example" class="table table-striped table-hover">
                                     <thead class="table-light">
                                         <tr>
-                                            <th style="width:40px;"><input class="form-check-input" type="checkbox" id="selectAllSales"></th>
+                                            <th style="width:40px;"><input class="form-check-input" type="checkbox" id="selectAllSales" aria-label="Select all e-way bills" onclick="event.stopPropagation()"></th>
                                             <th>Sales&nbsp;Order&nbsp;ID</th>
                                             <th>Client&nbsp;Name</th>
                                             <th>Invoice&nbsp;No</th>
@@ -107,32 +107,54 @@
     <script>
         $(document).ready(function() {
             var table = $('#example').DataTable();
+            var selectedEWayBillIds = new Set();
+
+            function getVisibleEWayBillCheckboxes() {
+                return $(table.rows({ page: 'current' }).nodes()).find('.ewaybill-select');
+            }
 
             function updateBulkDownloadButton() {
-                $('#bulkEWayBillDownload').prop('disabled', $('#example tbody .ewaybill-select:checked').length === 0);
+                $('#bulkEWayBillDownload').prop('disabled', selectedEWayBillIds.size === 0);
             }
 
             $('#selectAllSales').on('change', function() {
-                $('#example tbody .ewaybill-select').prop('checked', $(this).prop('checked'));
+                getVisibleEWayBillCheckboxes().each(function() {
+                    this.checked = $('#selectAllSales').prop('checked');
+
+                    if (this.checked) {
+                        selectedEWayBillIds.add(this.value);
+                    } else {
+                        selectedEWayBillIds.delete(this.value);
+                    }
+                });
+
                 updateBulkDownloadButton();
             });
 
             $('#example tbody').on('change', '.ewaybill-select', function() {
-                var totalCheckboxes = $('#example tbody .ewaybill-select').length;
-                var checkedCheckboxes = $('#example tbody .ewaybill-select:checked').length;
-                $('#selectAllSales').prop('checked', totalCheckboxes > 0 && totalCheckboxes === checkedCheckboxes);
+                if (this.checked) {
+                    selectedEWayBillIds.add(this.value);
+                } else {
+                    selectedEWayBillIds.delete(this.value);
+                }
+
+                var checkboxes = getVisibleEWayBillCheckboxes();
+                $('#selectAllSales').prop('checked', checkboxes.length > 0 && checkboxes.filter(':checked').length === checkboxes.length);
                 updateBulkDownloadButton();
             });
 
             table.on('draw', function() {
-                $('#selectAllSales').prop('checked', false);
+                $(table.rows().nodes()).find('.ewaybill-select').each(function() {
+                    this.checked = selectedEWayBillIds.has(this.value);
+                });
+
+                var checkboxes = getVisibleEWayBillCheckboxes();
+                $('#selectAllSales').prop('checked', checkboxes.length > 0 && checkboxes.filter(':checked').length === checkboxes.length);
                 updateBulkDownloadButton();
             });
 
             $('#bulkEWayBillDownloadForm').on('submit', function() {
-                var selectedIds = $('#example tbody .ewaybill-select:checked').map(function() {
-                    return this.value;
-                }).get();
+                var selectedIds = Array.from(selectedEWayBillIds);
                 var inputContainer = $('#selectedEWayBillIds').empty();
 
                 selectedIds.forEach(function(id) {
