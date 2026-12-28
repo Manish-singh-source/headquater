@@ -110,9 +110,7 @@
 @section('script')
     <script>
         $(document).ready(function() {
-            var table = $('#example').DataTable({
-                order: [[3, 'desc']]
-            });
+            var table = $('#example').DataTable();
             var selectedEWayBillIds = new Set();
 
             function getVisibleEWayBillCheckboxes() {
