@@ -22,6 +22,7 @@ use App\Models\WarehouseAllocation;
 use App\Models\WarehouseStock;
 use App\Models\WarehouseStockLog;
 use App\Services\InvoiceStockReturnService;
+use App\Services\InvoiceNumberService;
 use Endroid\QrCode\QrCode;
 use Endroid\QrCode\Writer\PngWriter;
 use Illuminate\Http\Request;
@@ -2050,31 +2051,8 @@ class InvoiceController extends Controller
 
         DB::beginTransaction();
         try {
-            // Generate invoice number
-            // $yearMonth = date('Ym');
-            // $lastInvoice = Invoice::where('invoice_number', 'LIKE', "INV-{$yearMonth}-%")
-            //     ->orderBy('id', 'desc')
-            //     ->first();
-            // $timestamp =  date('Ym');
-            $lastInvoice = Invoice::where('invoice_number', 'LIKE', 'IIPL-%')
-                ->orderBy('id', 'desc')
-                ->first();
-            if ($lastInvoice) {
-                $lastNumber = (int) substr($lastInvoice->invoice_number, -4);
-
-                // 👇 Force jump to 7045 if below it
-                if ($lastNumber < 7056) {
-                    $newNumber = 7056;
-                } else {
-                    $newNumber = $lastNumber + 1;
-                }
-
-                $newNumber = str_pad($newNumber, 4, '0', STR_PAD_LEFT);
-            } else {
-                $newNumber = '7056'; // start from here if no invoices exist
-            }
-
-            $invoiceNumber = 'IIPL-'.$newNumber;
+            // Generate the next number from the highest numeric IIPL suffix.
+            $invoiceNumber = app(InvoiceNumberService::class)->nextNumber();
 
             // Calculate totals based on invoice type
             $subtotal = 0;

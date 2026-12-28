@@ -23,6 +23,7 @@ use App\Models\WarehouseAllocation;
 use App\Models\WarehouseStock;
 use App\Models\WarehouseStockLog;
 use App\Services\NotificationService;
+use App\Services\InvoiceNumberService;
 use App\Services\WarehouseAllocationService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
@@ -3324,58 +3325,22 @@ class SalesOrderController extends Controller
                 // Keep invoice warehouse as first allocation warehouse when multiple warehouses exist in same invoice
                 $warehouseId = $firstItem['allocation']->warehouse_id;
 
-                // $yearMonth = date('Ym');
-                // $lastInvoice = Invoice::where('invoice_number', 'LIKE', "INV-{$yearMonth}-%")
-                //     ->orderBy('id', 'desc')
-                //     ->first();
-
-                // $timestamp = date('Ym');
-
-                // if ($lastInvoice) {
-                //     $lastNumber = (int) substr($lastInvoice->invoice_number, -4);
-                //     $newNumber = str_pad($lastNumber + 1, 4, '0', STR_PAD_LEFT);
-                // } else {
-                //     $newNumber = '0001';
-                // }
-
-                // // $invoiceNumber = "INV-{$yearMonth}-{$newNumber}";
-                // $invoiceNumber = 'INV-' . $timestamp . '-' . $newNumber;
-
                 $invoice = $existingInvoicesByGroup[$groupKey] ?? null;
                 if (! $invoice) {
-                $lastInvoice = Invoice::where('invoice_number', 'LIKE', 'IIPL-%')
-                    ->lockForUpdate()
-                    ->orderBy('id', 'desc')
-                    ->first();
-                if ($lastInvoice) {
-                    $lastNumber = (int) substr($lastInvoice->invoice_number, -4);
+                    $invoiceNumber = app(InvoiceNumberService::class)->nextNumber();
 
-                    // 👇 Force jump to 7045 if below it
-                    if ($lastNumber < 7056) {
-                        $newNumber = 7056;
-                    } else {
-                        $newNumber = $lastNumber + 1;
-                    }
-
-                    $newNumber = str_pad($newNumber, 4, '0', STR_PAD_LEFT);
-                } else {
-                    $newNumber = '7056'; // start from here if no invoices exist
-                }
-
-                $invoiceNumber = 'IIPL-' . $newNumber;
-
-                // Create invoice with unique number
-                $invoice = new Invoice;
-                $invoice->warehouse_id = $warehouseId;
-                $invoice->invoice_number = $invoiceNumber;
-                $invoice->customer_id = $customerId;
-                $invoice->sales_order_id = $salesOrder->id;
-                $invoice->invoice_date = now();
-                $invoice->round_off = 0;
-                $invoice->taxable_amount = 0;
-                $invoice->total_amount = 0; // Will update after calculating
-                $invoice->po_number = $poNumber;
-                $invoice->save();
+                    // Create invoice with unique number
+                    $invoice = new Invoice;
+                    $invoice->warehouse_id = $warehouseId;
+                    $invoice->invoice_number = $invoiceNumber;
+                    $invoice->customer_id = $customerId;
+                    $invoice->sales_order_id = $salesOrder->id;
+                    $invoice->invoice_date = now();
+                    $invoice->round_off = 0;
+                    $invoice->taxable_amount = 0;
+                    $invoice->total_amount = 0; // Will update after calculating
+                    $invoice->po_number = $poNumber;
+                    $invoice->save();
                 }
 
                 // Process invoice details

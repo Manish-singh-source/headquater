@@ -13,6 +13,7 @@ use App\Models\VendorReturnProduct;
 use App\Models\WarehouseAllocation;
 use App\Models\WarehouseStock;
 use App\Services\NotificationService;
+use App\Services\InvoiceNumberService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -715,38 +716,8 @@ class ReadyToShip extends Controller
 
             DB::beginTransaction();
 
-            // Generate invoice number
-            // $yearMonth = date('Ym');
-            // $lastInvoice = Invoice::where('invoice_number', 'LIKE', "INV-{$yearMonth}-%")
-            //     ->orderBy('id', 'desc')
-            //     ->first();
-
-            // $timestamp = time();
-
-            // if ($lastInvoice) {
-            //     $lastNumber = (int) substr($lastInvoice->invoice_number, -3);
-            //     $newNumber = str_pad($lastNumber + 1, 3, '0', STR_PAD_LEFT);
-            // } else {
-            //     $newNumber = '001';
-            // }
-
-            // $invoiceNumber = 'INV-' . $timestamp . '-' . str_pad($newNumber + 1, 4, '0', STR_PAD_LEFT);
-
-            $lastInvoice = Invoice::where('invoice_number', 'LIKE', 'IIPL-%')
-                ->orderBy('id', 'desc')
-                ->first();
-            if ($lastInvoice) {
-                $lastNumber = (int) substr($lastInvoice->invoice_number, -4);
-                $newNumber = str_pad($lastNumber + 1, 4, '0', STR_PAD_LEFT);
-            } else {
-                $newNumber = '7000';
-            }
-            // if (($newNumber - $lastNumber) > 1) {
-            //     $newNumber = $lastNumber + 1;
-            // } else {
-            //     $newNumber = '7000';
-            // }
-            $invoiceNumber = 'IIPL-'.$newNumber;
+            // Generate the next number from the highest numeric IIPL suffix.
+            $invoiceNumber = app(InvoiceNumberService::class)->nextNumber();
 
             // Calculate totals
             $subtotal = 0;
