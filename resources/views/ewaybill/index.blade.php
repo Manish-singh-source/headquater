@@ -56,7 +56,11 @@
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        @forelse ($eWayBill as $ewaybill)
+                                    @forelse ($eWayBill as $ewaybill)
+                                        @php
+                                            $invoiceNumber = $ewaybill->invoice->invoice_number ?? '';
+                                            $invoiceNumberSort = (int) preg_replace('/\D+/', '', $invoiceNumber);
+                                        @endphp
                                             <tr>
                                                 <td>
                                                     @if ($ewaybill->ewaybill_status === 'ACT' && $ewaybill->ewaybill_pdf)
@@ -66,7 +70,7 @@
                                                 </td>
                                                 <td>{{ $ewaybill->invoice->salesOrder->order_number ?? 'N/A' }}</td>
                                                 <td>{{ $ewaybill->invoice->customer->client_name ?? 'N/A' }}</td>
-                                                <td>{{ $ewaybill->invoice->invoice_number ?? 'N/A' }}</td>
+                                                <td data-order="{{ $invoiceNumberSort }}">{{ $invoiceNumber ?: 'N/A' }}</td>
                                                 <td>{{ $ewaybill->ewb_no ?? 'N/A' }}</td>
                                                 <td>
                                                     @if ($ewaybill->ewaybill_status === 'ACT')
@@ -106,7 +110,9 @@
 @section('script')
     <script>
         $(document).ready(function() {
-            var table = $('#example').DataTable();
+            var table = $('#example').DataTable({
+                order: [[3, 'desc']]
+            });
             var selectedEWayBillIds = new Set();
 
             function getVisibleEWayBillCheckboxes() {

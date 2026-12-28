@@ -56,7 +56,11 @@
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        @forelse ($eInvoice as $invoice)
+                                    @forelse ($eInvoice as $invoice)
+                                        @php
+                                            $invoiceNumber = $invoice->invoice->invoice_number ?? '';
+                                            $invoiceNumberSort = (int) preg_replace('/\D+/', '', $invoiceNumber);
+                                        @endphp
                                             <tr>
                                                 <td>
                                                     @if ($invoice->einvoice_status === 'ACT')
@@ -66,7 +70,7 @@
                                                 </td>
                                                 <td>{{ $invoice->invoice->salesOrder->order_number ?? 'N/A' }}</td>
                                                 <td>{{ $invoice->invoice->customer->client_name ?? 'N/A' }}</td>
-                                                <td>{{ $invoice->invoice->invoice_number ?? 'N/A' }}</td>
+                                                <td data-order="{{ $invoiceNumberSort }}">{{ $invoiceNumber ?: 'N/A' }}</td>
                                                 <td>{{ $invoice->irn ?? 'N/A' }}</td>
                                                 <td>
                                                     @if ($invoice->einvoice_status === 'ACT')
@@ -106,7 +110,9 @@
 @section('script')
     <script>
         $(document).ready(function() {
-            var table = $('#example').DataTable();
+            var table = $('#example').DataTable({
+                order: [[3, 'desc']]
+            });
             var selectedEInvoiceIds = new Set();
 
             function getVisibleEInvoiceCheckboxes() {

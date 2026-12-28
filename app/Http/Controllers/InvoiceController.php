@@ -3396,7 +3396,7 @@ class InvoiceController extends Controller
         $eInvoice = EInvoice::with('invoice', 'invoice.salesOrder', 'invoice.customer')
             ->get()
             ->sortByDesc(function ($eInvoice) {
-                return $eInvoice->invoice->invoice_number ?? '';
+                return $this->invoiceNumberSortValue($eInvoice->invoice?->invoice_number);
             })
             ->values();
 
@@ -3408,10 +3408,19 @@ class InvoiceController extends Controller
         $eWayBill = Ewaybill::with('invoice', 'invoice.salesOrder', 'invoice.customer')
             ->get()
             ->sortByDesc(function ($eWayBill) {
-                return $eWayBill->invoice->invoice_number ?? '';
+                return $this->invoiceNumberSortValue($eWayBill->invoice?->invoice_number);
             })
             ->values();
 
         return view('ewaybill.index', compact('eWayBill'));
+    }
+
+    private function invoiceNumberSortValue(?string $invoiceNumber): int
+    {
+        if (preg_match('/(\d+)$/', trim((string) $invoiceNumber), $matches)) {
+            return (int) $matches[1];
+        }
+
+        return -1;
     }
 }
