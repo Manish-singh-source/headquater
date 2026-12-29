@@ -12,7 +12,7 @@
                                                         <td>{{ $salesOrder->created_at?->format('d-m-Y') ?? 'N/A' }}
                                                         </td>
                                                         <td>{{ $salesOrder->customerGroup->name ?? 'N/A' }}</td>
-                                                        <td>N/A</td>
+                                                        <td>{{ ucwords(str_replace('_', ' ', $product->invoice_status ?? 'pending')) }}</td>
                                                         <td>{{ $product->customer?->client_name ?? 'N/A' }}</td>
                                                         <td>{{ $invoice?->invoice_number ?? 'N/A' }}</td>
                                                         @php

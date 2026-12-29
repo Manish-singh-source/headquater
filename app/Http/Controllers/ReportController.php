@@ -1631,6 +1631,7 @@ class ReportController extends Controller
                     'po_no' => $request->input('po_no', []),
                     'sales_order_no' => $request->input('sales_order_no', []),
                     'appointment_date' => $request->input('appointment_date', []),
+                    'invoice_status' => $request->input('invoice_status', []),
                 ],
             ];
 
@@ -1711,6 +1712,17 @@ class ReportController extends Controller
                 $query->whereIn('c.billing_state', $regions)->orWhereIn('c.shipping_state', $regions);
             });
         }
+
+            // Use the allocation status when an allocation exists, otherwise use the product status.
+            $statusCounts = (clone $rows)->selectRaw(
+                "SUM(CASE WHEN COALESCE(wa.invoice_status, sop.invoice_status) = 'pending' THEN 1 ELSE 0 END) as pending_count, " .
+                "SUM(CASE WHEN COALESCE(wa.invoice_status, sop.invoice_status) = 'completed' THEN 1 ELSE 0 END) as completed_count"
+            )->first();
+
+            $invoiceStatuses = collect((array) $request->input('invoice_status', []))->filter()->values()->all();
+            if ($invoiceStatuses) {
+                $rows->whereIn(DB::raw('COALESCE(wa.invoice_status, sop.invoice_status)'), $invoiceStatuses);
+            }
 
         $recordsTotal = (clone $rows)->count();
         $invoiceDate = $hasInvoiceDateFilter
@@ -1830,6 +1842,8 @@ class ReportController extends Controller
             'html' => view('reports.partials.customer-sales-sku-rows', compact('reportRows'))->render(),
             'summary' => [
                 'po_quantity' => (float) $summary->po_quantity,
+                'pending_count' => (int) ($statusCounts->pending_count ?? 0),
+                'completed_count' => (int) ($statusCounts->completed_count ?? 0),
             ],
         ]);
     }
@@ -2010,6 +2024,18 @@ class ReportController extends Controller
             $this->applyCustomerSalesSkuProductFilters($query, $request);
             $this->applyCustomerSalesSkuInvoiceDateFilter($query, $request);
 
+            $invoiceStatuses = collect((array) $request->input('invoice_status', []))->filter()->values()->all();
+            if ($invoiceStatuses) {
+                $query->whereHas('orderedProducts', function ($productQuery) use ($invoiceStatuses) {
+                    $productQuery->where(function ($statusQuery) use ($invoiceStatuses) {
+                        $statusQuery->whereIn('invoice_status', $invoiceStatuses)
+                            ->orWhereHas('warehouseAllocations', function ($allocationQuery) use ($invoiceStatuses) {
+                                $allocationQuery->whereIn('invoice_status', $invoiceStatuses);
+                            });
+                    });
+                });
+            }
+
             // Apply appointment date filter
             if ($request->filled('appointment_date')) {
                 $apptDates = (array) $request->appointment_date;
@@ -2073,6 +2099,9 @@ class ReportController extends Controller
                     $invoiceDate = $invoice?->created_at;
 
                     if ($product->warehouseAllocations->isEmpty()) {
+                        if ($invoiceStatuses && ! in_array($product->invoice_status, $invoiceStatuses, true)) {
+                            continue;
+                        }
                         $subtotal = 0;
                         $gstRate = $product->tempOrder?->gst ?? 0;
                         $total = 0;
@@ -2117,7 +2146,7 @@ class ReportController extends Controller
                             'GST Amount (Purchase)' => $product->vendorPIProduct && $product->purchase_ordered_quantity > 0 ? ($gstAmount = $subtotal * (($product->vendorPIProduct?->gst ?? 0) / 100)) : 0,
                             'Total Amount' => $product->vendorPIProduct && $product->purchase_ordered_quantity > 0 ? ($subtotal + $gstAmount) : 0,
                             'Product Status' => 'N/A',
-                            'Invoice Status' => 'N/A',
+                            'Invoice Status' => ucwords(str_replace('_', ' ', $product->invoice_status ?? 'pending')),
                         ]);
 
                         continue;
@@ -2126,6 +2155,9 @@ class ReportController extends Controller
                     if ($product->warehouseAllocations->count() > 0) {
                         // Loop through warehouse allocations (same as view)
                         foreach ($product->warehouseAllocations as $allocation) {
+                            if ($invoiceStatuses && ! in_array($allocation->invoice_status, $invoiceStatuses, true)) {
+                                continue;
+                            }
                             // Get invoice number for this warehouse
                             $invoiceNumber = 'N/A';
                             // if ($salesOrder->invoices->count() > 0) {
@@ -2228,7 +2260,7 @@ class ReportController extends Controller
                                 // Total Purchase Amount
                                 'Total Amount' => $product->vendorPIProduct && $product->purchase_ordered_quantity > 0 ? ($subtotal + $gstAmount) : 0,
                                 'Product Status' => ucwords(str_replace('_', ' ', (($allocation->product_status == 'completed') ? 'Shipped' : $allocation->product_status) ?? 'Pending')) ?? 'N/A',
-                                'Invoice Status' => ucwords(str_replace('_', ' ', $allocation?->invoice_status ?? 'N/A')),
+                                'Invoice Status' => ucwords(str_replace('_', ' ', $allocation?->invoice_status ?? 'pending')),
                             ]);
                         }
                     }

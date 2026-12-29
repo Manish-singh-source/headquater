@@ -361,6 +361,16 @@
                                                     </div>
                                                 </div>
                                             </div>
+                                            <div class="col-md-2">
+                                                <div class="mb-3">
+                                                    <label class="form-label">Invoice Status</label>
+                                                    <select class="form-select" name="invoice_status[]" id="invoice_status">
+                                                        <option value="">All Statuses</option>
+                                                        <option value="pending" {{ in_array('pending', (array) ($filters['invoice_status'] ?? [])) ? 'selected' : '' }}>Pending</option>
+                                                        <option value="completed" {{ in_array('completed', (array) ($filters['invoice_status'] ?? [])) ? 'selected' : '' }}>Completed</option>
+                                                    </select>
+                                                </div>
+                                            </div>
                                         </div>
                                     </div> <!-- Filter Buttons Column -->
                                     <div class="col-lg-2">
@@ -394,6 +404,10 @@
                     <div class="card mt-4">
                         <div class="card-header">
                             <h5 class="mb-0">Customer Sales SKU Level</h5>
+                            <div class="small text-muted mt-1">
+                                Pending: <span id="summary-pending-count">0</span> |
+                                Completed: <span id="summary-completed-count">0</span>
+                            </div>
                         </div>
                         <div class="card-body">
                             <div class="table-responsive">
@@ -512,6 +526,12 @@
                         table.innerHTML = '<tbody>' + response.html + '</tbody>';
                         $('#summary-total-po-quantity').text(
                             Number(response.summary.po_quantity).toLocaleString('en-IN')
+                        );
+                        $('#summary-pending-count').text(
+                            Number(response.summary.pending_count || 0).toLocaleString('en-IN')
+                        );
+                        $('#summary-completed-count').text(
+                            Number(response.summary.completed_count || 0).toLocaleString('en-IN')
                         );
                         const rows = Array.from(table.tBodies[0].rows, function(row) {
                             return Array.from(row.cells, function(cell) {
@@ -653,6 +673,7 @@
             $('#to_date').val('');
             $('#invoice_from_date').val('');
             $('#invoice_to_date').val('');
+            $('#invoice_status').val('');
             $('.customer-checkbox').prop('checked', false);
             $('.warehouse-checkbox').prop('checked', false);
             // $('.region-checkbox').prop('checked', false);
@@ -676,6 +697,7 @@
             var toDate = $('#to_date').val();
             var invoiceFromDate = $('#invoice_from_date').val();
             var invoiceToDate = $('#invoice_to_date').val();
+            var invoiceStatus = $('#invoice_status').val();
             var customerId = $('input[name="customer_id[]"]:checked').map(function() {
                 return this.value;
             }).get();
@@ -710,6 +732,7 @@
             if (toDate) params.push('to_date=' + encodeURIComponent(toDate));
             if (invoiceFromDate) params.push('invoice_from_date=' + encodeURIComponent(invoiceFromDate));
             if (invoiceToDate) params.push('invoice_to_date=' + encodeURIComponent(invoiceToDate));
+            if (invoiceStatus) params.push('invoice_status[]=' + encodeURIComponent(invoiceStatus));
             if (customerId.length > 0) {
                 customerId.forEach(function(val) {
                     params.push('customer_id[]=' + encodeURIComponent(val));
