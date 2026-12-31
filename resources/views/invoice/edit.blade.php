@@ -216,7 +216,8 @@
                         aria-labelledby="returnInvoiceLineModalLabel" aria-hidden="true">
                         <div class="modal-dialog modal-dialog-centered">
                             <div class="modal-content">
-                                <form id="returnInvoiceLineForm" method="POST">
+                                <form id="returnInvoiceLineForm" method="POST"
+                                    data-double-confirm="This item will be removed from the invoice and returned to stock.">
                                     @csrf
                                     @method('DELETE')
                                     <div class="modal-header">

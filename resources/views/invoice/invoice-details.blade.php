@@ -226,7 +226,7 @@
                                                             <form
                                                                 action="{{ route('invoice.cancelEWayBill', $ewaybill->id) }}"
                                                                 method="POST" style="display: inline;"
-                                                                onsubmit="return confirm('Are you sure you want to cancel this E-Way Bill? This action cannot be undone.')">
+                                                                data-double-confirm="This E-Way Bill will be cancelled.">
                                                                 @csrf
                                                                 @method('DELETE')
                                                                 <button type="submit"
@@ -378,7 +378,8 @@
             aria-hidden="true">
             <div class="modal-dialog">
                 <div class="modal-content">
-                    <form action="#" method="POST" id="cancelEInvoiceForm">
+                    <form action="#" method="POST" id="cancelEInvoiceForm"
+                        data-double-confirm="This E-Invoice (IRN) will be cancelled.">
                         @csrf
                         @method('DELETE')
                         <div class="modal-header">
@@ -589,7 +590,8 @@
             <div class="modal-dialog modal-lg">
                 <div class="modal-content">
                     <form action="{{ route('invoice.cancel', $invoiceDetails->id) }}" method="POST"
-                        id="cancelInvoiceForm">
+                        id="cancelInvoiceForm"
+                        data-double-confirm="Invoice {{ $invoiceDetails->invoice_number }} will be cancelled.">
                         @csrf
                         <div class="modal-header">
                             <h5 class="modal-title" id="cancelInvoiceModalLabel">Cancel Invoice

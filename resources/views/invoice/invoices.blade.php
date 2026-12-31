@@ -253,7 +253,8 @@
     <div class="modal fade" id="bulkCancelInvoiceModal" tabindex="-1" aria-hidden="true">
         <div class="modal-dialog">
             <div class="modal-content">
-                <form id="bulkCancelInvoiceForm" action="{{ route('invoice.bulkCancel') }}" method="POST">
+                <form id="bulkCancelInvoiceForm" action="{{ route('invoice.bulkCancel') }}" method="POST"
+                    data-double-confirm="All selected invoices will be cancelled.">
                     @csrf
                     <div class="modal-header">
                         <h5 class="modal-title">Cancel <span id="bulkCancelModalCount">0</span> selected invoice(s)</h5>
@@ -311,7 +312,8 @@
     <div class="modal fade" id="deleteInvoiceModal" tabindex="-1" aria-hidden="true">
         <div class="modal-dialog">
             <div class="modal-content">
-                <form id="deleteInvoiceForm" method="POST" action="">
+                <form id="deleteInvoiceForm" method="POST" action=""
+                    data-double-confirm="This invoice will be permanently deleted.">
                     @csrf
                     @method('DELETE')
                     <div class="modal-header">
@@ -378,7 +380,8 @@
     <div class="modal fade" id="bulkDeleteInvoiceModal" tabindex="-1" aria-hidden="true">
         <div class="modal-dialog">
             <div class="modal-content">
-                <form id="bulkDeleteInvoiceForm" action="{{ route('invoice.bulkDelete') }}" method="POST">
+                <form id="bulkDeleteInvoiceForm" action="{{ route('invoice.bulkDelete') }}" method="POST"
+                    data-double-confirm="All selected invoices will be permanently deleted.">
                     @csrf
                     <div class="modal-header">
                         <h5 class="modal-title">Delete <span id="bulkDeleteModalCount">0</span> selected invoice(s)</h5>

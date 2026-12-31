@@ -956,6 +956,63 @@
 
       <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
 
+      {{-- Forms with data-double-confirm are submitted only after two confirmations. --}}
+      <script>
+          document.addEventListener('submit', function (event) {
+              var form = event.target;
+              var message = form.getAttribute('data-double-confirm');
+              if (message === null) {
+                  return;
+              }
+              if (form.dataset.confirmed === 'yes') {
+                  delete form.dataset.confirmed;
+                  return;
+              }
+
+              // Hold the submit, so the page's own handlers run only after both confirmations.
+              event.preventDefault();
+              event.stopImmediatePropagation();
+
+              var submit = function () {
+                  form.dataset.confirmed = 'yes';
+                  form.requestSubmit();
+              };
+              var finalMessage = 'This action cannot be undone. Do you really want to continue?';
+
+              if (typeof Swal === 'undefined') {
+                  if (confirm(message + ' Are you sure?') && confirm(finalMessage)) {
+                      submit();
+                  }
+                  return;
+              }
+
+              var ask = function (title, text, button) {
+                  return Swal.fire({
+                      target: form.closest('.modal') || document.body,
+                      icon: 'warning',
+                      title: title,
+                      text: text,
+                      showCancelButton: true,
+                      confirmButtonText: button,
+                      cancelButtonText: 'No, go back',
+                      confirmButtonColor: '#dc3545',
+                      focusCancel: true
+                  });
+              };
+
+              ask('Are you sure?', message, 'Yes, continue').then(function (first) {
+                  if (!first.isConfirmed) {
+                      return;
+                  }
+                  ask('Final confirmation', finalMessage, 'Yes, do it').then(function (second) {
+                      if (second.isConfirmed) {
+                          submit();
+                      }
+                  });
+              });
+          }, true);
+      </script>
+
       @if (session('success') || session('error') || session('warning') || session('info'))
           <script>
               document.addEventListener('DOMContentLoaded', function () {
