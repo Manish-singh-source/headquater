@@ -314,6 +314,7 @@ class DashboardController extends Controller
         $appointmentCount = function ($column) use ($invoiceDateRange) {
             return DB::table('appointments')
                 ->join('invoices', 'appointments.invoice_id', '=', 'invoices.id')
+                ->where('invoices.status', '!=', 'cancelled')
                 ->whereBetween('invoices.invoice_date', $invoiceDateRange)
                 ->whereNotNull("appointments.$column")
                 ->where("appointments.$column", '!=', '')
@@ -323,6 +324,7 @@ class DashboardController extends Controller
 
         return [
             'total_invoices' => DB::table('invoices')
+                ->where('invoices.status', '!=', 'cancelled')
                 ->whereBetween('invoice_date', $invoiceDateRange)
                 ->count(),
             'appointment_date_added' => $appointmentCount('appointment_date'),
@@ -331,6 +333,7 @@ class DashboardController extends Controller
             'grn_number' => $appointmentCount('grn_number'),
             'dn_details' => DB::table('dns')
                 ->join('invoices', 'dns.invoice_id', '=', 'invoices.id')
+                ->where('invoices.status', '!=', 'cancelled')
                 ->whereBetween('invoices.invoice_date', $invoiceDateRange)
                 ->where(function ($query) {
                     $query->whereNull('dns.dn_reason')
@@ -349,6 +352,7 @@ class DashboardController extends Controller
                 ->count('dns.invoice_id'),
             'payment_details' => DB::table('payments')
                 ->join('invoices', 'payments.invoice_id', '=', 'invoices.id')
+                ->where('invoices.status', '!=', 'cancelled')
                 ->whereBetween('invoices.invoice_date', $invoiceDateRange)
                 ->where(function ($query) {
                     $query->whereNotNull('payments.id')
@@ -630,6 +634,7 @@ class DashboardController extends Controller
                 $query->where('warehouse_allocations.shipping_status', 'shipped');
             }),
             'invoiced' => DB::table('invoices')
+                ->where('invoices.status', '!=', 'cancelled')
                 ->join('invoice_details', 'invoices.id', '=', 'invoice_details.invoice_id')
                 ->join('sales_orders', 'invoices.sales_order_id', '=', 'sales_orders.id')
                 ->whereBetween('sales_orders.created_at', [$startDate, $endDate])
@@ -666,6 +671,7 @@ class DashboardController extends Controller
 
         $invoiceQuantitySubquery = DB::table('invoice_details')
             ->join('invoices', 'invoice_details.invoice_id', '=', 'invoices.id')
+            ->where('invoices.status', '!=', 'cancelled')
             ->select(
                 'invoices.sales_order_id',
                 DB::raw('COALESCE(SUM(invoice_details.quantity), 0) as invoice_qty')

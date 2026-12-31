@@ -403,6 +403,9 @@
                                       @endif
                                   </a>
                               </li>
+                              <li><a href="{{ route('purchase.returns.index') }}"><i
+                                          class="material-icons-outlined">arrow_right</i>Purchase Return</a>
+                              </li>
                           </ul>
                       </li>
                   @endcan
@@ -422,6 +425,11 @@
                                       @endif
                                   </a>
                               </li>
+                              <li><a href="{{ route('sales.returns.index') }}"><i
+                                          class="material-icons-outlined">arrow_right</i>Sales Return</a>
+                              </li>
+                              <li><a href="{{ route('unsellable.stock.index') }}"><i
+                                          class="material-icons-outlined">arrow_right</i>Unsellable Stock</a></li>
                           </ul>
                       </li>
                   @endcan

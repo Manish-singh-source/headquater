@@ -9,6 +9,7 @@ use App\Models\PurchaseOrder;
 use App\Models\PurchaseOrderProduct;
 use App\Models\SalesOrder;
 use App\Models\SalesOrderProduct;
+use App\Models\Scopes\ActiveInvoiceScope;
 use App\Models\State;
 use App\Models\TempOrder;
 use App\Models\VendorPI;
@@ -1294,6 +1295,7 @@ class ReportController extends Controller
 
         $invoiceProductQuery = DB::table('invoice_details as invoice_date_details')
             ->join('invoices as invoice_date_invoices', 'invoice_date_invoices.id', '=', 'invoice_date_details.invoice_id')
+            ->where('invoice_date_invoices.status', '!=', 'cancelled')
             ->join('sales_order_products as invoice_date_products', 'invoice_date_products.id', '=', 'invoice_date_details.sales_order_product_id')
             ->select('invoice_date_products.sales_order_id')
             ->distinct();
@@ -1529,6 +1531,7 @@ class ReportController extends Controller
             $totalRevenue = $totalInvoiceAmount;
             $totalPaid = DB::table('payments')
                 ->join('invoices', 'invoices.id', '=', 'payments.invoice_id')
+                ->where('invoices.status', '!=', 'cancelled')
                 ->whereIn('invoices.sales_order_id', $orderIds)
                 ->sum('payments.amount');
             $totalPendingPayments = $totalRevenue - $totalPaid;
@@ -1595,6 +1598,7 @@ class ReportController extends Controller
 
             $total_sales_overall = DB::table('invoice_details')
                 ->join('invoices', 'invoices.id', '=', 'invoice_details.invoice_id')
+                ->where('invoices.status', '!=', 'cancelled')
                 ->where('invoices.invoice_type', 'sales_order')
                 ->sum('invoice_details.total_price');
 
@@ -1691,6 +1695,7 @@ class ReportController extends Controller
         if ($hasInvoiceDateFilter) {
             $invoiceProductQuery = DB::table('invoice_details as filter_invoice_details')
                 ->join('invoices as filter_invoices', 'filter_invoices.id', '=', 'filter_invoice_details.invoice_id')
+                ->where('filter_invoices.status', '!=', 'cancelled')
                 ->selectRaw('filter_invoice_details.sales_order_product_id, MIN(filter_invoice_details.id) as invoice_detail_id, MIN(filter_invoices.created_at) as invoice_date')
                 ->groupBy('filter_invoice_details.sales_order_product_id');
 
@@ -1727,8 +1732,8 @@ class ReportController extends Controller
         $recordsTotal = (clone $rows)->count();
         $invoiceDate = $hasInvoiceDateFilter
             ? 'filtered_invoice_products.invoice_date'
-            : '(SELECT i.created_at FROM invoice_details d JOIN invoices i ON i.id = d.invoice_id WHERE d.sales_order_product_id = CAST(sop.id AS CHAR) ORDER BY d.id LIMIT 1)';
-        $invoiceNumber = '(SELECT i.invoice_number FROM invoice_details d JOIN invoices i ON i.id = d.invoice_id WHERE d.sales_order_product_id = CAST(sop.id AS CHAR) ORDER BY d.id LIMIT 1)';
+            : '(SELECT i.created_at FROM invoice_details d JOIN invoices i ON i.id = d.invoice_id WHERE i.status <> \'cancelled\' AND d.sales_order_product_id = CAST(sop.id AS CHAR) ORDER BY d.id LIMIT 1)';
+        $invoiceNumber = '(SELECT i.invoice_number FROM invoice_details d JOIN invoices i ON i.id = d.invoice_id WHERE i.status <> \'cancelled\' AND d.sales_order_product_id = CAST(sop.id AS CHAR) ORDER BY d.id LIMIT 1)';
         $productField = fn ($field) => "(SELECT p.{$field} FROM products p WHERE p.sku = sop.sku LIMIT 1)";
         $vendorField = fn ($field) => "(SELECT v.{$field} FROM vendor_p_i_products v WHERE v.vendor_sku_code = sop.sku LIMIT 1)";
         $purchaseSubtotal = 'COALESCE(sop.purchase_ordered_quantity, 0) * COALESCE('.$vendorField('purchase_rate').', 0)';
@@ -1756,6 +1761,7 @@ class ReportController extends Controller
             $like = '%'.addcslashes(substr($search, 0, 100), '%_\\').'%';
             $invoiceProductIds = DB::table('invoice_details as d')
                 ->join('invoices as i', 'i.id', '=', 'd.invoice_id')
+                ->where('i.status', '!=', 'cancelled')
                 ->where('i.invoice_number', 'like', $like)
                 ->whereRaw('d.id = (SELECT MIN(d2.id) FROM invoice_details d2 WHERE d2.sales_order_product_id = d.sales_order_product_id)')
                 ->pluck('d.sales_order_product_id')->filter()->all();
@@ -2371,7 +2377,7 @@ class ReportController extends Controller
         }
     }
 
-    private function applyCustomerSalesInvoiceFilters($query, Request $request)
+    private function applyCustomerSalesInvoiceFilters($query, Request $request, bool $includeCancelled = false)
     {
         if (
             ! $request->filled('from_date') &&
@@ -2384,7 +2390,11 @@ class ReportController extends Controller
             return;
         }
 
-        $invoiceFilter = function ($invoiceQuery) use ($request) {
+        $invoiceFilter = function ($invoiceQuery) use ($request, $includeCancelled) {
+            // The Customer Sales Invoices page shows cancelled invoices too (Excel export does not).
+            if ($includeCancelled) {
+                $invoiceQuery->withoutGlobalScope(ActiveInvoiceScope::class);
+            }
             if ($request->filled('from_date')) {
                 $invoiceQuery->whereDate('created_at', '>=', $request->from_date);
             }
@@ -2647,8 +2657,9 @@ class ReportController extends Controller
 
     public function customerSalesHistory(Request $request)
     {
+        // This page lists cancelled invoices too (with a badge); only the totals leave them out.
         $salesOrderInvoiceFilter = function ($q) {
-            $q->where('invoice_type', 'sales_order');
+            $q->withoutGlobalScope(ActiveInvoiceScope::class)->where('invoice_type', 'sales_order');
         };
 
         $query = SalesOrder::with([
@@ -2782,11 +2793,11 @@ class ReportController extends Controller
             });
         }
 
-        $this->applyCustomerSalesInvoiceFilters($query, $request);
+        $this->applyCustomerSalesInvoiceFilters($query, $request, true);
 
         $query->whereHas('invoices', $salesOrderInvoiceFilter);
 
-        $invoiceQuery = Invoice::where('invoice_type', 'sales_order')
+        $invoiceQuery = Invoice::withCancelled()->where('invoice_type', 'sales_order')
             ->whereIn('invoices.sales_order_id', (clone $query)->select('sales_orders.id'));
         $this->filterCustomerSalesInvoiceRows($invoiceQuery, $request);
 
@@ -2794,7 +2805,9 @@ class ReportController extends Controller
             return $this->customerSalesInvoicePage($invoiceQuery, $request);
         }
 
-        $totals = (clone $invoiceQuery)->selectRaw(
+        // Cancelled invoices are listed on the page but never counted in the totals.
+        $cancelledInvoices = (clone $invoiceQuery)->where('invoices.status', 'cancelled')->count();
+        $totals = (clone $invoiceQuery)->where('invoices.status', '!=', 'cancelled')->selectRaw(
             'COUNT(*) as invoice_count, COUNT(DISTINCT customer_id) as customer_count, '
             .'COALESCE(SUM(taxable_amount), 0) as taxable_amount, '
             .'COALESCE(SUM(total_amount), 0) as total_amount, '
@@ -2890,6 +2903,7 @@ class ReportController extends Controller
 
         $total_sales_overall = DB::table('invoice_details')
             ->join('invoices', 'invoices.id', '=', 'invoice_details.invoice_id')
+            ->where('invoices.status', '!=', 'cancelled')
             ->where('invoices.invoice_type', 'sales_order')
             ->sum('invoice_details.total_price');
         $paid_amount_overall = Invoice::where('invoice_type', 'sales_order')->sum('paid_amount');
@@ -2912,6 +2926,7 @@ class ReportController extends Controller
             'totalPendingPayments',
             'filters',
             'totalInvoices',
+            'cancelledInvoices',
             'totalTaxableAmount',
             'totalAmount',
             'totalAmountPaid',
@@ -3007,18 +3022,30 @@ class ReportController extends Controller
         ];
         $column = (int) $request->input('order.0.column', 5);
         $direction = strtolower((string) $request->input('order.0.dir', 'desc')) === 'asc' ? 'asc' : 'desc';
+        // Columns 5/6 sort by the active (non-cancelled) IRN / EWB number; invoices without one sort as empty.
+        $sortRaw = [
+            5 => "(SELECT MAX(e_invoices.irn) FROM e_invoices WHERE e_invoices.invoice_id = invoices.id AND e_invoices.irn IS NOT NULL AND e_invoices.irn <> '' AND (e_invoices.einvoice_status IS NULL OR e_invoices.einvoice_status <> 'CAN'))",
+            6 => "(SELECT MAX(ewaybills.ewb_no) FROM ewaybills WHERE ewaybills.invoice_id = invoices.id AND ewaybills.ewb_no IS NOT NULL AND ewaybills.ewb_no <> '' AND (ewaybills.ewaybill_status IS NULL OR ewaybills.ewaybill_status <> 'CAN'))",
+        ];
         $sort = $sortColumns[$column] ?? 'invoices.created_at';
         $start = max(0, (int) $request->input('start', 0));
         $length = max(1, min(100, (int) $request->input('length', 10)));
 
-        $ids = (clone $invoiceQuery)
+        $idsQuery = (clone $invoiceQuery)
             ->join('sales_orders', 'sales_orders.id', '=', 'invoices.sales_order_id')
             ->leftJoin('customer_groups', 'customer_groups.id', '=', 'sales_orders.customer_group_id')
-            ->leftJoin('customers', 'customers.id', '=', 'invoices.customer_id')
-            ->orderBy($sort, $direction)->orderBy('invoices.id', 'desc')
+            ->leftJoin('customers', 'customers.id', '=', 'invoices.customer_id');
+
+        if (isset($sortRaw[$column])) {
+            $idsQuery->orderByRaw($sortRaw[$column].' '.$direction);
+        } else {
+            $idsQuery->orderBy($sort, $direction);
+        }
+
+        $ids = $idsQuery->orderBy('invoices.id', 'desc')
             ->select('invoices.id')->offset($start)->limit($length)->pluck('invoices.id');
 
-        $invoices = Invoice::with([
+        $invoices = Invoice::withCancelled()->with([
             'salesOrder.customerGroup', 'payments', 'details.tempOrder',
             'details.salesOrderProduct.tempOrder', 'details.product',
             'appointment', 'customer', 'dns', 'warehouse',
@@ -3317,12 +3344,8 @@ class ReportController extends Controller
                         }
                     }
 
-                    $hasEInvoice = $invoice->einvoices->contains(function ($einvoice) {
-                        return $einvoice->einvoice_status === 'ACT' || ! empty($einvoice->irn);
-                    });
-                    $hasEWayBill = $invoice->ewaybills->contains(function ($ewaybill) {
-                        return $ewaybill->ewaybill_status === 'ACT' || ! empty($ewaybill->ewb_no);
-                    });
+                    $einvoiceInfo = $invoice->einvoiceReportValue();
+                    $ewaybillInfo = $invoice->ewaybillReportValue();
 
                     $exportData->push([
                         'Sales Order No' => $salesOrder->order_number ?? 'N/A',
@@ -3330,8 +3353,8 @@ class ReportController extends Controller
                         'Customer Name' => $invoice->customer->client_name ?? 'N/A',
                         'GSTIN/UIN of Recipient' => $invoice->customer->gstin ?? 'N/A',
                         'Invoice No' => $invoice->invoice_number,
-                        'E-Invoice Generated' => $hasEInvoice ? 'Yes' : 'No',
-                        'E-Way Bill Generated' => $hasEWayBill ? 'Yes' : 'No',
+                        'E-Invoice (IRN)' => $einvoiceInfo['value'] . ($einvoiceInfo['cancelled'] ? ' (Cancelled)' : ''),
+                        'E-Way Bill No' => $ewaybillInfo['value'] . ($ewaybillInfo['cancelled'] ? ' (Cancelled)' : ''),
                         'Invoice Date' => $invoice->created_at?->format('d-m-Y') ?? 'N/A',
                         'Customer Phone No' => $invoice->customer->contact_no ?? 'N/A',
                         'Customer Email' => $invoice->customer->email ?? 'N/A',
@@ -3387,8 +3410,8 @@ class ReportController extends Controller
                 'Customer Name',
                 'GSTIN/UIN of Recipient',
                 'Invoice No',
-                'E-Invoice Generated',
-                'E-Way Bill Generated',
+                'E-Invoice (IRN)',
+                'E-Way Bill No',
                 'Invoice Date',
                 'Customer Phone No',
                 'Customer Email',

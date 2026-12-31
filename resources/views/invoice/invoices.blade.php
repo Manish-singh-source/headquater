@@ -43,6 +43,14 @@
                         </div>
 
                         <div class="d-flex align-items-center gap-2">
+                            <button type="button" id="bulkInvoiceCancelBtn" class="btn btn-outline-danger btn-sm" disabled
+                                data-bs-toggle="modal" data-bs-target="#bulkCancelInvoiceModal">
+                                <i class="bx bx-x-circle me-1"></i>Cancel Selected <span id="bulkCancelCount"></span>
+                            </button>
+                            <button type="button" id="bulkInvoiceDeleteBtn" class="btn btn-outline-danger btn-sm" disabled
+                                data-bs-toggle="modal" data-bs-target="#bulkDeleteInvoiceModal">
+                                <i class="bx bx-trash me-1"></i>Delete Selected <span id="bulkDeleteCount"></span>
+                            </button>
                             <form id="bulkInvoiceDownloadForm" action="{{ route('invoice.bulkDownload', request()->route('id')) }}" method="POST">
                                 @csrf
                                 <div id="selectedInvoiceIds"></div>
@@ -111,10 +119,18 @@
                                         
                                     @endphp --}}
                                         <tr>
-                                                <td><input class="form-check-input invoice-select" type="checkbox"
-                                                    value="{{ $invoice->id }}" aria-label="Select invoice {{ $invoice->invoice_number }}"></td>
+                                                <td>
+                                                    @if (! $invoice->isCancelled())
+                                                        <input class="form-check-input invoice-select" type="checkbox"
+                                                            value="{{ $invoice->id }}" aria-label="Select invoice {{ $invoice->invoice_number }}">
+                                                    @endif
+                                                </td>
                                             <td>{{ $invoice->salesOrder->order_number }}</td>
-                                            <td>{{ $invoice->invoice_number }}</td>
+                                            <td>{{ $invoice->invoice_number }}
+                                                @if ($invoice->isCancelled())
+                                                    <span class="badge bg-danger">Cancelled</span>
+                                                @endif
+                                            </td>
                                             <td>{{ $invoice->po_number ?? 'N/A' }}</td>
                                             <td>{{ $invoice->customer->client_name ?? 'N/A' }}</td>
                                             <td>{{ $invoice->warehouse->name ?? 'All Warehouses' }}</td>
@@ -142,6 +158,7 @@
                                                             <circle cx="12" cy="12" r="3"></circle>
                                                         </svg>
                                                     </a>
+                                                    @if (! $invoice->isCancelled())
                                                     <a aria-label="anchor"
                                                         href="{{ route('invoice.edit', $invoice->id) }}"
                                                         class="btn btn-icon btn-sm bg-warning-subtle me-1"
@@ -158,30 +175,23 @@
                                                             </path>
                                                         </svg>
                                                     </a>
-                                                    <form action="{{ route('invoice.delete', $invoice->id) }}"
-                                                        method="POST" class="d-inline"
-                                                        onsubmit="return confirm('Are you sure you want to delete this invoice? This will remove linked appointment, DN, payments and invoice lines.');">
-                                                        @csrf
-                                                        @method('DELETE')
-                                                        <button type="submit"
-                                                            class="btn btn-icon btn-sm bg-danger-subtle me-1"
-                                                            data-bs-toggle="tooltip" data-bs-original-title="Delete">
-                                                            <svg xmlns="http://www.w3.org/2000/svg" width="13"
-                                                                height="13" viewBox="0 0 24 24" fill="none"
-                                                                stroke="currentColor" stroke-width="2"
-                                                                stroke-linecap="round" stroke-linejoin="round"
-                                                                class="feather feather-trash-2 text-danger">
-                                                                <polyline points="3 6 5 6 21 6"></polyline>
-                                                                <path
-                                                                    d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2">
-                                                                </path>
-                                                                <line x1="10" y1="11" x2="10"
-                                                                    y2="17"></line>
-                                                                <line x1="14" y1="11" x2="14"
-                                                                    y2="17"></line>
-                                                            </svg>
-                                                        </button>
-                                                    </form>
+                                                    <button type="button"
+                                                        class="btn btn-icon btn-sm bg-danger-subtle me-1 delete-invoice-btn"
+                                                        data-bs-toggle="modal" data-bs-target="#deleteInvoiceModal"
+                                                        data-action="{{ route('invoice.delete', $invoice->id) }}"
+                                                        data-number="{{ $invoice->invoice_number }}"
+                                                        data-blocked="{{ $invoice->einvoices->isNotEmpty() || $invoice->ewaybills->isNotEmpty() ? 'edoc' : ($invoice->payments->isNotEmpty() ? 'payment' : '') }}"
+                                                        title="Delete">
+                                                        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13"
+                                                            viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                                            stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+                                                            class="feather feather-trash-2 text-danger">
+                                                            <polyline points="3 6 5 6 21 6"></polyline>
+                                                            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                                                            <line x1="10" y1="11" x2="10" y2="17"></line>
+                                                            <line x1="14" y1="11" x2="14" y2="17"></line>
+                                                        </svg>
+                                                    </button>
                                                     @if (
                                                         !$invoice->appointment ||
                                                             !$invoice->appointment->appointment_date ||
@@ -219,6 +229,7 @@
                                                     @include('invoice.partials.modals', [
                                                         'invoice' => $invoice,
                                                     ])
+                                                    @endif
                                                 </div>    
                                             </td>
 
@@ -238,6 +249,190 @@
         </div>
     </main>
     <!--end main wrapper-->
+    {{-- Bulk cancel invoices --}}
+    <div class="modal fade" id="bulkCancelInvoiceModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <form id="bulkCancelInvoiceForm" action="{{ route('invoice.bulkCancel') }}" method="POST">
+                    @csrf
+                    <div class="modal-header">
+                        <h5 class="modal-title">Cancel <span id="bulkCancelModalCount">0</span> selected invoice(s)</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+                    <div class="modal-body">
+                        <div id="bulkCancelIds"></div>
+                        <div class="alert alert-warning py-2">
+                            Invoices are not deleted. They stay with a "Cancelled" status. An invoice with an active
+                            E-Way Bill / E-Invoice or a payment is skipped, and the rest are still cancelled.
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label">Reason <span class="text-danger">*</span></label>
+                            <select name="cancel_reason" class="form-select" required>
+                                <option value="">Select reason</option>
+                                @foreach (['Wrong entry / data entry mistake', 'Wrong quantity or rate', 'Wrong customer / GSTIN', 'Duplicate invoice', 'Order cancelled by customer', 'Other'] as $reason)
+                                    <option value="{{ $reason }}">{{ $reason }}</option>
+                                @endforeach
+                            </select>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label">Remarks</label>
+                            <textarea name="cancel_remarks" class="form-control" rows="2" maxlength="1000"></textarea>
+                        </div>
+                        <div class="mb-2">
+                            <label class="form-label d-block">Stock</label>
+                            <div class="form-check">
+                                <input class="form-check-input" type="radio" name="stock_action" id="bulkStockReturn" value="return" checked>
+                                <label class="form-check-label" for="bulkStockReturn">Return stock to warehouse</label>
+                            </div>
+                            <div class="form-check">
+                                <input class="form-check-input" type="radio" name="stock_action" id="bulkStockKeep" value="keep">
+                                <label class="form-check-label" for="bulkStockKeep">Keep as dispatched (goods already with customer)</label>
+                            </div>
+                        </div>
+                        <div class="mb-3" id="bulkCancelWarehouseBox">
+                            <label class="form-label">Return stock to</label>
+                            <select name="warehouse_id" class="form-select">
+                                <option value="">Same warehouse it was dispatched from</option>
+                                @foreach ($cancelWarehouses as $warehouse)
+                                    <option value="{{ $warehouse->id }}">{{ $warehouse->name }}</option>
+                                @endforeach
+                            </select>
+                        </div>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+                        <button type="submit" class="btn btn-danger" id="bulkCancelSubmit">Cancel Invoices</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+    {{-- Delete invoice --}}
+    <div class="modal fade" id="deleteInvoiceModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <form id="deleteInvoiceForm" method="POST" action="">
+                    @csrf
+                    @method('DELETE')
+                    <div class="modal-header">
+                        <h5 class="modal-title">Delete invoice <span id="deleteInvoiceNumber"></span></h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+                    <div class="modal-body">
+                        <div class="alert alert-danger py-2" id="deleteBlockedEdoc" style="display:none;">
+                            An E-Invoice / E-Way Bill record exists for this invoice, so it cannot be deleted.
+                            Cancel the E-Way Bill, then the E-Invoice, then use <b>Cancel Invoice</b>.
+                        </div>
+                        <div class="alert alert-danger py-2" id="deleteBlockedPayment" style="display:none;">
+                            A payment is recorded on this invoice. Remove the payment before deleting.
+                        </div>
+                        <div class="alert alert-warning py-2">
+                            The invoice, its lines, appointment and DN are removed for good. Stock is released as
+                            chosen below. If this is the latest invoice, its number is used again by the next invoice.
+                        </div>
+                        <div id="deleteFormFields">
+                            <div class="mb-3">
+                                <label class="form-label">Reason <span class="text-danger">*</span></label>
+                                <select name="delete_reason" class="form-select" required>
+                                    <option value="">Select reason</option>
+                                    @foreach (['Created by mistake', 'Wrong quantity or rate', 'Wrong customer / GSTIN', 'Duplicate invoice', 'Order cancelled by customer', 'Other'] as $reason)
+                                        <option value="{{ $reason }}">{{ $reason }}</option>
+                                    @endforeach
+                                </select>
+                            </div>
+                            <div class="mb-3">
+                                <label class="form-label">Remarks</label>
+                                <textarea name="delete_remarks" class="form-control" rows="2" maxlength="1000"></textarea>
+                            </div>
+                            <div class="mb-2">
+                                <label class="form-label d-block">Stock</label>
+                                <div class="form-check">
+                                    <input class="form-check-input" type="radio" name="stock_action" id="delStockReturn" value="return" checked>
+                                    <label class="form-check-label" for="delStockReturn">Return stock to warehouse</label>
+                                </div>
+                                <div class="form-check">
+                                    <input class="form-check-input" type="radio" name="stock_action" id="delStockKeep" value="keep">
+                                    <label class="form-check-label" for="delStockKeep">Keep as dispatched (goods already with customer)</label>
+                                </div>
+                            </div>
+                            <div class="mb-3" id="deleteWarehouseBox">
+                                <label class="form-label">Return stock to</label>
+                                <select name="warehouse_id" class="form-select">
+                                    <option value="">Same warehouse it was dispatched from</option>
+                                    @foreach ($cancelWarehouses as $warehouse)
+                                        <option value="{{ $warehouse->id }}">{{ $warehouse->name }}</option>
+                                    @endforeach
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+                        <button type="submit" class="btn btn-danger" id="deleteInvoiceSubmit">Delete Invoice</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+    {{-- Bulk delete invoices --}}
+    <div class="modal fade" id="bulkDeleteInvoiceModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <form id="bulkDeleteInvoiceForm" action="{{ route('invoice.bulkDelete') }}" method="POST">
+                    @csrf
+                    <div class="modal-header">
+                        <h5 class="modal-title">Delete <span id="bulkDeleteModalCount">0</span> selected invoice(s)</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+                    <div class="modal-body">
+                        <div id="bulkDeleteIds"></div>
+                        <div class="alert alert-danger py-2">
+                            Selected invoices, their lines, appointment and DN are removed for good. An invoice with an
+                            E-Invoice / E-Way Bill record or a payment is skipped, and the rest are still deleted.
+                            They are deleted newest first, so the freed invoice numbers can be used again.
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label">Reason <span class="text-danger">*</span></label>
+                            <select name="delete_reason" class="form-select" required>
+                                <option value="">Select reason</option>
+                                @foreach (['Created by mistake', 'Wrong quantity or rate', 'Wrong customer / GSTIN', 'Duplicate invoice', 'Order cancelled by customer', 'Other'] as $reason)
+                                    <option value="{{ $reason }}">{{ $reason }}</option>
+                                @endforeach
+                            </select>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label">Remarks</label>
+                            <textarea name="delete_remarks" class="form-control" rows="2" maxlength="1000"></textarea>
+                        </div>
+                        <div class="mb-2">
+                            <label class="form-label d-block">Stock</label>
+                            <div class="form-check">
+                                <input class="form-check-input" type="radio" name="stock_action" id="bulkDelStockReturn" value="return" checked>
+                                <label class="form-check-label" for="bulkDelStockReturn">Return stock to warehouse</label>
+                            </div>
+                            <div class="form-check">
+                                <input class="form-check-input" type="radio" name="stock_action" id="bulkDelStockKeep" value="keep">
+                                <label class="form-check-label" for="bulkDelStockKeep">Keep as dispatched (goods already with customer)</label>
+                            </div>
+                        </div>
+                        <div class="mb-3" id="bulkDeleteWarehouseBox">
+                            <label class="form-label">Return stock to</label>
+                            <select name="warehouse_id" class="form-select">
+                                <option value="">Same warehouse it was dispatched from</option>
+                                @foreach ($cancelWarehouses as $warehouse)
+                                    <option value="{{ $warehouse->id }}">{{ $warehouse->name }}</option>
+                                @endforeach
+                            </select>
+                        </div>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+                        <button type="submit" class="btn btn-danger" id="bulkDeleteSubmit">Delete Invoices</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
 @endsection
 
 @section('script')
@@ -262,10 +457,77 @@
                 table.button('.buttons-excel').trigger();
             });
 
+            $('#deleteInvoiceModal').on('show.bs.modal', function(event) {
+                var btn = $(event.relatedTarget);
+                var blocked = btn.data('blocked');
+                $('#deleteInvoiceForm').attr('action', btn.data('action'));
+                $('#deleteInvoiceNumber').text(btn.data('number'));
+                $('#deleteBlockedEdoc').toggle(blocked === 'edoc');
+                $('#deleteBlockedPayment').toggle(blocked === 'payment');
+                $('#deleteFormFields').toggle(!blocked);
+                $('#deleteInvoiceSubmit').prop('disabled', !!blocked).text('Delete Invoice');
+            });
+
+            $('#deleteInvoiceForm input[name="stock_action"]').on('change', function() {
+                $('#deleteWarehouseBox').toggle($('#delStockReturn').is(':checked'));
+            });
+
+            $('#deleteInvoiceForm').on('submit', function() {
+                $('#deleteInvoiceSubmit').prop('disabled', true).text('Deleting...');
+            });
             function updateBulkDownloadButton() {
                 var selectedCount = $('#invoicesList tbody .invoice-select:checked').length;
                 $('#bulkInvoiceDownload').prop('disabled', selectedCount === 0);
+                $('#bulkInvoiceCancelBtn').prop('disabled', selectedCount === 0);
+                $('#bulkInvoiceDeleteBtn').prop('disabled', selectedCount === 0);
+                $('#bulkDeleteCount').text(selectedCount ? '(' + selectedCount + ')' : '');
+                $('#bulkCancelCount').text(selectedCount ? '(' + selectedCount + ')' : '');
             }
+
+            $('#bulkDeleteInvoiceModal').on('show.bs.modal', function() {
+                var ids = $('#invoicesList tbody .invoice-select:checked').map(function() {
+                    return this.value;
+                }).get();
+                var box = $('#bulkDeleteIds').empty();
+                ids.forEach(function(id) {
+                    $('<input>', { type: 'hidden', name: 'invoice_ids[]', value: id }).appendTo(box);
+                });
+                $('#bulkDeleteModalCount').text(ids.length);
+            });
+
+            $('#bulkDeleteInvoiceForm input[name="stock_action"]').on('change', function() {
+                $('#bulkDeleteWarehouseBox').toggle($('#bulkDelStockReturn').is(':checked'));
+            });
+
+            $('#bulkDeleteInvoiceForm').on('submit', function(e) {
+                if ($('#bulkDeleteIds input').length === 0) {
+                    e.preventDefault();
+                    return;
+                }
+                $('#bulkDeleteSubmit').prop('disabled', true).text('Deleting...');
+            });
+            $('#bulkCancelInvoiceModal').on('show.bs.modal', function() {
+                var ids = $('#invoicesList tbody .invoice-select:checked').map(function() {
+                    return this.value;
+                }).get();
+                var box = $('#bulkCancelIds').empty();
+                ids.forEach(function(id) {
+                    $('<input>', { type: 'hidden', name: 'invoice_ids[]', value: id }).appendTo(box);
+                });
+                $('#bulkCancelModalCount').text(ids.length);
+            });
+
+            $('input[name="stock_action"]', '#bulkCancelInvoiceForm').on('change', function() {
+                $('#bulkCancelWarehouseBox').toggle($('#bulkStockReturn').is(':checked'));
+            });
+
+            $('#bulkCancelInvoiceForm').on('submit', function(e) {
+                if ($('#bulkCancelIds input').length === 0) {
+                    e.preventDefault();
+                    return;
+                }
+                $('#bulkCancelSubmit').prop('disabled', true).text('Cancelling...');
+            });
 
             $('#selectAll').on('change', function() {
                 var isChecked = $(this).prop('checked');

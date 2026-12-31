@@ -10,6 +10,7 @@ use App\Models\Ewaybill;
 use App\Models\EwayTransportDetail;
 use App\Models\Invoice;
 use App\Models\InvoiceDetails;
+use App\Models\Scopes\ActiveInvoiceScope;
 use App\Models\Payment;
 use App\Models\Product;
 use App\Models\ProductMapping;
@@ -47,10 +48,13 @@ class InvoiceController extends Controller
         ];
 
         // Fetch all invoices with relationships
-        $query = Invoice::with(['warehouse', 'details', 'customer', 'salesOrder.customerGroup', 'appointment', 'dns', 'payments'])
+        $query = Invoice::withCancelled()->with(['warehouse', 'details', 'customer', 'salesOrder.customerGroup', 'appointment', 'dns', 'payments'])
             ->orderBy('created_at', 'desc');
 
         $applyInvoiceFilters = function ($invoiceQuery) use ($isSuperAdmin, $isAdmin, $userWarehouseId, $filters) {
+            // The invoice list also shows cancelled invoices (with a badge).
+            $invoiceQuery->withoutGlobalScope(ActiveInvoiceScope::class);
+
             // Warehouse users can only see invoices for their warehouse
             if (! $isSuperAdmin && ! $isAdmin && $userWarehouseId) {
                 $invoiceQuery->where('warehouse_id', $userWarehouseId);
@@ -109,7 +113,7 @@ class InvoiceController extends Controller
         $userWarehouseId = $user->warehouse_id;
 
         // Fetch invoices for this sales order
-        $query = Invoice::with(['warehouse', 'customer', 'salesOrder', 'appointment', 'dns', 'payments'])
+        $query = Invoice::withCancelled()->with(['warehouse', 'customer', 'salesOrder', 'appointment', 'dns', 'payments', 'einvoices', 'ewaybills'])
             ->where('sales_order_id', $id);
 
         // Filter invoices based on user role
@@ -121,6 +125,9 @@ class InvoiceController extends Controller
         $data = [
             'title' => 'Invoices',
             'invoices' => $query->get(),
+            'cancelWarehouses' => $isAdmin
+                ? Warehouse::active()->orderBy('name')->get()
+                : Warehouse::active()->where('id', $userWarehouseId)->get(),
         ];
 
         return view('invoice.invoices', $data);
@@ -128,7 +135,7 @@ class InvoiceController extends Controller
 
     public function downloadPdf($id)
     {
-        $invoice = Invoice::with(['warehouse', 'customer', 'salesOrder'])->findOrFail($id);
+        $invoice = Invoice::withCancelled()->with(['warehouse', 'customer', 'salesOrder'])->findOrFail($id);
 
         return $this->buildInvoicePdf($invoice)->stream('Invoice-'.$invoice->invoice_number.'.pdf');
     }
@@ -274,7 +281,7 @@ class InvoiceController extends Controller
         $path1 = public_path('assets/images/e-inv.png');
         $base642 = base64_encode(file_get_contents($path1));
         $base643Image = 'data:image/png;base64,'.$base642;
-        $invoice = Invoice::with(['warehouse', 'customer', 'salesOrder'])->findOrFail($id);
+        $invoice = Invoice::withCancelled()->with(['warehouse', 'customer', 'salesOrder'])->findOrFail($id);
         $invoiceDetails = InvoiceDetails::with('product', 'tempOrder', 'salesOrderProduct')->where('invoice_id', $id)->get();
 
         // Determine GST type: CGST/SGST if intra-state, IGST if inter-state
@@ -898,7 +905,9 @@ class InvoiceController extends Controller
 
     public function invoiceDetails($id)
     {
-        $invoiceDetails = Invoice::with([
+        $invoiceDetails = Invoice::withCancelled()->with([
+            'details.product',
+            'cancelledByUser',
             'appointment',
             'dns',
             'payments',
@@ -918,7 +927,15 @@ class InvoiceController extends Controller
         $total_einvoices = $invoiceDetails->einvoices->where('einvoice_status', 'ACT')->count();
         $total_ewaybills = $invoiceDetails->ewaybills->count();
 
-        return view('invoice.invoice-details', compact('invoiceDetails', 'total_einvoices', 'total_ewaybills'));
+        // Warehouses a cancelled invoice's stock can be returned to (warehouse users: their own only).
+        $user = Auth::user();
+        $isAdmin = $user->hasRole(['Super Admin', 'Admin']) || ! $user->warehouse_id;
+        $cancelWarehouses = Warehouse::active()
+            ->when(! $isAdmin && $user->warehouse_id, fn ($q) => $q->where('id', $user->warehouse_id))
+            ->orderBy('name')
+            ->get(['id', 'name']);
+
+        return view('invoice.invoice-details', compact('invoiceDetails', 'total_einvoices', 'total_ewaybills', 'cancelWarehouses'));
     }
 
     public function editInvoice($id)
@@ -1586,7 +1603,10 @@ class InvoiceController extends Controller
     private function syncSalesOrderInvoiceStatuses(int $salesOrderProductId): void
     {
         $salesOrderProduct = SalesOrderProduct::lockForUpdate()->findOrFail($salesOrderProductId);
-        $remainingInvoiceQuantity = (float) InvoiceDetails::where('sales_order_product_id', $salesOrderProductId)->sum('quantity');
+        // whereHas('invoice') skips cancelled invoices (ActiveInvoiceScope), so their lines don't count as invoiced.
+        $remainingInvoiceQuantity = (float) InvoiceDetails::where('sales_order_product_id', $salesOrderProductId)
+            ->whereHas('invoice')
+            ->sum('quantity');
         $dispatchedQuantity = (float) ($salesOrderProduct->final_final_dispatched_quantity ?? 0);
         $salesOrderProduct->invoice_status = $dispatchedQuantity > 0 && $remainingInvoiceQuantity >= $dispatchedQuantity
             ? 'completed'
@@ -1599,6 +1619,7 @@ class InvoiceController extends Controller
 
         foreach ($allocations as $allocation) {
             $remainingAllocationInvoiceQuantity = (float) InvoiceDetails::where('sales_order_product_id', $salesOrderProductId)
+                ->whereHas('invoice')
                 ->where('warehouse_id', $allocation->warehouse_id)
                 ->sum('quantity');
             $allocationDispatchedQuantity = (float) ($allocation->final_final_dispatched_quantity ?? 0);
@@ -1812,111 +1833,464 @@ class InvoiceController extends Controller
         ]);
     }
 
-    public function deleteInvoice($id)
+    /**
+     * Cancel an invoice (instead of deleting it): the record and its invoice number stay,
+     * the sales order line becomes invoiceable again, and stock either goes back to a
+     * warehouse ("return") or stays dispatched ("keep").
+     *
+     * An active E-Way Bill / E-Invoice (IRN) must be cancelled first, and an invoice
+     * with payments cannot be cancelled.
+     */
+    public function cancelInvoice(Request $request, $id)
     {
+        $request->validate([
+            'cancel_reason' => 'required|string|max:255',
+            'cancel_remarks' => 'nullable|string|max:1000',
+            'stock_action' => 'required|in:return,keep',
+            'warehouse_id' => 'nullable|array',
+            'warehouse_id.*' => 'nullable|integer|exists:warehouses,id',
+        ]);
+
         DB::beginTransaction();
+
         try {
-            $invoice = Invoice::with([
-                'details',
-                'payments',
-                'appointment',
-                'dns',
-                'einvoices.ewaybills',
-                'ewaybills',
-            ])->findOrFail($id);
+            $user = Auth::user();
+            $isAdmin = $user->hasRole(['Super Admin', 'Admin']) || ! $user->warehouse_id;
 
-            if ($invoice->sales_order_id) {
-                $salesOrderProductIds = $invoice->details
-                    ->pluck('sales_order_product_id')
-                    ->filter()
-                    ->unique()
-                    ->values();
-
-                foreach ($invoice->details as $detail) {
-                    if (! $detail->sales_order_product_id) {
-                        continue;
-                    }
-
-                    $remainingQty = (float) $detail->quantity;
-                    $allocations = WarehouseAllocation::where('sales_order_product_id', $detail->sales_order_product_id)
-                        ->where('shipping_status', 'shipped')
-                        ->where('invoice_status', 'completed')
-                        ->orderByDesc('id')
-                        ->get();
-
-                    foreach ($allocations as $allocation) {
-                        if ($remainingQty <= 0) {
-                            break;
-                        }
-
-                        $allocationQty = (float) ($allocation->final_final_dispatched_quantity ?? $allocation->final_dispatched_quantity ?? 0);
-                        if ($allocationQty <= 0) {
-                            continue;
-                        }
-
-                        $allocation->invoice_status = 'pending';
-                        $allocation->save();
-                        $remainingQty -= $allocationQty;
-                    }
-                }
-
-                foreach ($salesOrderProductIds as $salesOrderProductId) {
-                    $salesOrderProduct = SalesOrderProduct::find($salesOrderProductId);
-                    if (! $salesOrderProduct) {
-                        continue;
-                    }
-
-                    $hasCompletedAllocations = WarehouseAllocation::where('sales_order_product_id', $salesOrderProductId)
-                        ->where('shipping_status', 'shipped')
-                        ->where('invoice_status', 'completed')
-                        ->exists();
-
-                    if ($hasCompletedAllocations) {
-                        $salesOrderProduct->invoice_status = 'completed';
-                        $salesOrderProduct->status = 'dispatched';
-                    } else {
-                        $salesOrderProduct->invoice_status = 'pending';
-                        if ($salesOrderProduct->status === 'dispatched') {
-                            $salesOrderProduct->status = 'shipped';
-                        }
-                    }
-
-                    $salesOrderProduct->save();
-                }
-            }
-
-            $allEwaybillIds = collect();
-            $allEwaybillIds = $allEwaybillIds->merge($invoice->ewaybills->pluck('id'));
-            foreach ($invoice->einvoices as $einvoice) {
-                $allEwaybillIds = $allEwaybillIds->merge($einvoice->ewaybills->pluck('id'));
-            }
-            $allEwaybillIds = $allEwaybillIds->unique()->values();
-
-            if ($allEwaybillIds->isNotEmpty()) {
-                EwayTransportDetail::whereIn('ewaybill_id', $allEwaybillIds)->delete();
-                Ewaybill::whereIn('id', $allEwaybillIds)->delete();
-            }
-
-            EInvoice::where('invoice_id', $invoice->id)->delete();
-            Payment::where('invoice_id', $invoice->id)->delete();
-            Dn::where('invoice_id', $invoice->id)->delete();
-            Appointment::where('invoice_id', $invoice->id)->delete();
-            InvoiceDetails::where('invoice_id', $invoice->id)->delete();
-
-            $invoice->delete();
+            [$invoice, $stockAction] = $this->cancelOneInvoice(
+                (int) $id,
+                $request->cancel_reason,
+                $request->cancel_remarks,
+                $request->stock_action,
+                (array) $request->input('warehouse_id', []),
+                $user,
+                $isAdmin
+            );
 
             DB::commit();
-            activity()->performedOn($invoice)->causedBy(Auth::user())->log('Invoice deleted');
 
-            return redirect()->back()->with('success', 'Invoice deleted successfully.');
-        } catch (\Exception $e) {
+            return redirect()->route('invoices-details', $invoice->id)->with(
+                'success',
+                'Invoice '.$invoice->invoice_number.' cancelled.'.($stockAction === 'returned' ? ' Stock returned to warehouse.' : '')
+            );
+        } catch (\DomainException $e) {
             DB::rollBack();
-            Log::error('Invoice Delete Error: '.$e->getMessage());
 
-            return redirect()->back()->with('error', 'Failed to delete invoice: '.$e->getMessage());
+            return redirect()->back()->withInput()->with('error', $e->getMessage());
+        } catch (\Throwable $e) {
+            DB::rollBack();
+            Log::error('Invoice cancel failed: '.$e->getMessage(), ['invoice_id' => $id]);
+
+            return redirect()->back()->withInput()->with('error', 'Could not cancel the invoice. No changes were saved. '.$e->getMessage());
         }
     }
 
+    /**
+     * Cancel several invoices at once. Each invoice is its own transaction, so one blocked
+     * invoice (active E-Invoice, payment, ...) never stops the others from being cancelled.
+     * Stock goes back to the warehouse each line was dispatched from, or to one chosen warehouse.
+     */
+    public function bulkCancelInvoices(Request $request)
+    {
+        $request->validate([
+            'invoice_ids' => 'required|array|min:1',
+            'invoice_ids.*' => 'integer',
+            'cancel_reason' => 'required|string|max:255',
+            'cancel_remarks' => 'nullable|string|max:1000',
+            'stock_action' => 'required|in:return,keep',
+            'warehouse_id' => 'nullable|integer|exists:warehouses,id',
+        ]);
+
+        $user = Auth::user();
+        $isAdmin = $user->hasRole(['Super Admin', 'Admin']) || ! $user->warehouse_id;
+        $chosenWarehouseId = $request->stock_action === 'return' ? $request->input('warehouse_id') : null;
+
+        $done = [];
+        $failed = [];
+
+        foreach (array_unique($request->invoice_ids) as $invoiceId) {
+            DB::beginTransaction();
+
+            try {
+                $label = Invoice::withCancelled()->whereKey($invoiceId)->value('invoice_number') ?: ('#'.$invoiceId);
+
+                $warehouseByDetail = [];
+                if ($chosenWarehouseId) {
+                    foreach (InvoiceDetails::where('invoice_id', $invoiceId)->pluck('id') as $detailId) {
+                        $warehouseByDetail[$detailId] = $chosenWarehouseId;
+                    }
+                }
+
+                [$invoice] = $this->cancelOneInvoice(
+                    (int) $invoiceId,
+                    $request->cancel_reason,
+                    $request->cancel_remarks,
+                    $request->stock_action,
+                    $warehouseByDetail,
+                    $user,
+                    $isAdmin
+                );
+
+                DB::commit();
+                $done[] = $invoice->invoice_number;
+            } catch (\DomainException $e) {
+                DB::rollBack();
+                $failed[] = ($label ?? '#'.$invoiceId).': '.$e->getMessage();
+            } catch (\Throwable $e) {
+                DB::rollBack();
+                Log::error('Bulk invoice cancel failed: '.$e->getMessage(), ['invoice_id' => $invoiceId]);
+                $failed[] = ($label ?? '#'.$invoiceId).': could not be cancelled (no changes saved).';
+            }
+        }
+
+        $redirect = redirect()->back();
+
+        if ($done) {
+            $redirect->with('success', count($done).' invoice(s) cancelled: '.implode(', ', $done).'.'
+                .($request->stock_action === 'return' ? ' Stock returned to warehouse.' : ''));
+        }
+        if ($failed) {
+            $redirect->with('error', count($failed).' invoice(s) not cancelled — '.implode(' | ', $failed));
+        }
+
+        return $redirect;
+    }
+
+    /**
+     * Cancel one invoice inside the caller's DB transaction. Throws DomainException when blocked.
+     * $warehouseByDetail: [invoice_details.id => warehouse_id]; missing = return to the original warehouse.
+     *
+     * @return array{0: Invoice, 1: string}
+     */
+    private function cancelOneInvoice(int $id, string $reason, ?string $remarks, string $requestedStockAction, array $warehouseByDetail, $user, bool $isAdmin, bool $isDelete = false): array
+    {
+        $invoice = Invoice::withCancelled()
+                ->with(['details', 'payments', 'einvoices', 'ewaybills'])
+                ->lockForUpdate()
+                ->findOrFail($id);
+
+            if (! $isAdmin && $user->warehouse_id && (int) $invoice->warehouse_id !== (int) $user->warehouse_id) {
+                throw new \DomainException('This invoice belongs to another warehouse.');
+            }
+
+            if ($invoice->isCancelled()) {
+                throw new \DomainException('This invoice is already cancelled.');
+            }
+
+            // Order matters: E-Way Bill first, then E-Invoice, then the invoice.
+            if ($invoice->ewaybills->contains(fn ($e) => $e->ewaybill_status !== 'CAN')) {
+                throw new \DomainException('Cancel the E-Way Bill first, then cancel the E-Invoice, then cancel the invoice.');
+            }
+
+            if ($invoice->einvoices->contains(fn ($e) => $e->einvoice_status !== 'CAN')) {
+                throw new \DomainException('Cancel the E-Invoice (IRN) first, then cancel the invoice.');
+            }
+
+            if ($invoice->payments->isNotEmpty() || (float) $invoice->paid_amount > 0) {
+                throw new \DomainException('This invoice has a payment recorded. Remove the payment before cancelling the invoice.');
+            }
+
+            $stockLines = $invoice->details->filter(fn ($d) => $d->sales_order_product_id);
+            $hasStockLines = $invoice->sales_order_id && $stockLines->isNotEmpty();
+            $stockAction = ! $hasStockLines ? 'none' : ($requestedStockAction === 'return' ? 'returned' : 'kept');
+
+            // Mark cancelled first so every "is it invoiced?" check below ignores this invoice.
+            $invoice->update([
+                'status' => 'cancelled',
+                'cancelled_at' => now(),
+                'cancelled_by' => $user->id,
+                'cancel_reason' => $reason,
+                'cancel_remarks' => $remarks,
+                'cancel_stock_action' => $stockAction,
+            ]);
+
+            if ($stockAction === 'returned') {
+                $service = app(InvoiceStockReturnService::class);
+                $remark = 'Invoice '.$invoice->invoice_number.($isDelete ? ' deleted: ' : ' cancelled: ').$reason;
+
+                foreach ($stockLines as $detail) {
+                    if (! $detail->product_id || (float) $detail->quantity <= 0) {
+                        continue;
+                    }
+
+                    $destination = null; // null = back to the warehouse(s) it was dispatched from
+                    $chosenWarehouseId = $warehouseByDetail[$detail->id] ?? null;
+                    if ($chosenWarehouseId) {
+                        $destination = Warehouse::active()->find($chosenWarehouseId);
+                        if (! $destination) {
+                            throw new \DomainException('Please select an active warehouse.');
+                        }
+                        if (! $isAdmin && $user->warehouse_id && (int) $destination->id !== (int) $user->warehouse_id) {
+                            throw new \DomainException('You can only return stock to your assigned warehouse.');
+                        }
+                    }
+
+                    $service->returnQuantity($invoice, $detail, (float) $detail->quantity, $destination, $remark);
+                }
+            } elseif ($stockAction === 'kept') {
+                $this->releaseInvoicedAllocations($invoice);
+            }
+
+            if ($stockAction === 'returned') {
+                foreach ($stockLines->pluck('sales_order_product_id')->unique() as $salesOrderProductId) {
+                    $this->syncSalesOrderInvoiceStatuses((int) $salesOrderProductId);
+                }
+            }
+
+            if (! $isDelete) {
+                activity()->performedOn($invoice)->causedBy($user)->log(
+                    'Invoice cancelled ('.$reason.'), stock: '.$stockAction
+                );
+            }
+
+
+        return [$invoice, $stockAction];
+    }
+
+    /**
+     * Cancel (keep stock dispatched): make this invoice's shipped allocations "invoice pending"
+     * again so a corrected invoice can be generated. Mirrors the allocation handling in deleteInvoice().
+     */
+    private function releaseInvoicedAllocations(Invoice $invoice): void
+    {
+        foreach ($invoice->details as $detail) {
+            if (! $detail->sales_order_product_id) {
+                continue;
+            }
+
+            $remainingQty = (float) $detail->quantity;
+            $allocations = WarehouseAllocation::where('sales_order_product_id', $detail->sales_order_product_id)
+                ->where('shipping_status', 'shipped')
+                ->where('invoice_status', 'completed')
+                ->orderByDesc('id')
+                ->lockForUpdate()
+                ->get();
+
+            foreach ($allocations as $allocation) {
+                if ($remainingQty <= 0) {
+                    break;
+                }
+
+                $allocationQty = (float) ($allocation->final_final_dispatched_quantity ?? $allocation->final_dispatched_quantity ?? 0);
+                if ($allocationQty <= 0) {
+                    continue;
+                }
+
+                $allocation->invoice_status = 'pending';
+                $allocation->save();
+                $remainingQty -= $allocationQty;
+            }
+        }
+
+        foreach ($invoice->details->pluck('sales_order_product_id')->filter()->unique() as $salesOrderProductId) {
+            $salesOrderProduct = SalesOrderProduct::find($salesOrderProductId);
+            if (! $salesOrderProduct) {
+                continue;
+            }
+
+            $hasCompletedAllocations = WarehouseAllocation::where('sales_order_product_id', $salesOrderProductId)
+                ->where('shipping_status', 'shipped')
+                ->where('invoice_status', 'completed')
+                ->exists();
+
+            if ($hasCompletedAllocations) {
+                $salesOrderProduct->invoice_status = 'completed';
+                $salesOrderProduct->status = 'dispatched';
+            } else {
+                $salesOrderProduct->invoice_status = 'pending';
+                if ($salesOrderProduct->status === 'dispatched') {
+                    $salesOrderProduct->status = 'shipped';
+                }
+            }
+
+            $salesOrderProduct->save();
+        }
+    }
+
+    /**
+     * Delete an invoice for good (for invoices created by mistake). Strict checks first, then the
+     * stock is released exactly like a cancel, and the invoice row is removed so its number is free
+     * again (the next invoice gets it back when it was the latest one).
+     *
+     * Not allowed when an E-Invoice / E-Way Bill record exists (the number reached the GST portal -
+     * use Cancel instead) or when a payment is recorded.
+     */
+    public function deleteInvoice(Request $request, $id)
+    {
+        $request->validate([
+            'delete_reason' => 'required|string|max:255',
+            'delete_remarks' => 'nullable|string|max:1000',
+            'stock_action' => 'required|in:return,keep',
+            'warehouse_id' => 'nullable|integer|exists:warehouses,id',
+        ]);
+
+        DB::beginTransaction();
+
+        try {
+            $user = Auth::user();
+            $isAdmin = $user->hasRole(['Super Admin', 'Admin']) || ! $user->warehouse_id;
+
+            [$invoiceNumber, $stockAction] = $this->deleteOneInvoice(
+                (int) $id,
+                $request->delete_reason,
+                $request->delete_remarks,
+                $request->stock_action,
+                $request->filled('warehouse_id') ? (int) $request->warehouse_id : null,
+                $user,
+                $isAdmin
+            );
+
+            DB::commit();
+
+            return redirect()->back()->with(
+                'success',
+                'Invoice '.$invoiceNumber.' deleted.'.($stockAction === 'returned' ? ' Stock returned to warehouse.' : '')
+            );
+        } catch (\DomainException $e) {
+            DB::rollBack();
+
+            return redirect()->back()->with('error', $e->getMessage());
+        } catch (\Throwable $e) {
+            DB::rollBack();
+            Log::error('Invoice Delete Error: '.$e->getMessage(), ['invoice_id' => $id]);
+
+            return redirect()->back()->with('error', 'Could not delete the invoice. No changes were saved. '.$e->getMessage());
+        }
+    }
+
+    /**
+     * Delete several invoices at once. Each invoice is its own transaction, so one blocked invoice
+     * (E-Invoice / E-Way Bill record, payment, ...) never stops the others. They are processed from
+     * the newest to the oldest so the freed invoice numbers can be used again without gaps.
+     */
+    public function bulkDeleteInvoices(Request $request)
+    {
+        $request->validate([
+            'invoice_ids' => 'required|array|min:1',
+            'invoice_ids.*' => 'integer',
+            'delete_reason' => 'required|string|max:255',
+            'delete_remarks' => 'nullable|string|max:1000',
+            'stock_action' => 'required|in:return,keep',
+            'warehouse_id' => 'nullable|integer|exists:warehouses,id',
+        ]);
+
+        $user = Auth::user();
+        $isAdmin = $user->hasRole(['Super Admin', 'Admin']) || ! $user->warehouse_id;
+        $warehouseId = $request->stock_action === 'return' && $request->filled('warehouse_id')
+            ? (int) $request->warehouse_id
+            : null;
+
+        $ids = collect($request->invoice_ids)->map(fn ($v) => (int) $v)->unique()->sortDesc()->values();
+
+        $done = [];
+        $failed = [];
+
+        foreach ($ids as $invoiceId) {
+            $label = Invoice::withCancelled()->whereKey($invoiceId)->value('invoice_number') ?: ('#'.$invoiceId);
+
+            DB::beginTransaction();
+
+            try {
+                [$number] = $this->deleteOneInvoice(
+                    $invoiceId,
+                    $request->delete_reason,
+                    $request->delete_remarks,
+                    $request->stock_action,
+                    $warehouseId,
+                    $user,
+                    $isAdmin
+                );
+
+                DB::commit();
+                $done[] = $number;
+            } catch (\DomainException $e) {
+                DB::rollBack();
+                $failed[] = $label.': '.$e->getMessage();
+            } catch (\Throwable $e) {
+                DB::rollBack();
+                Log::error('Bulk invoice delete failed: '.$e->getMessage(), ['invoice_id' => $invoiceId]);
+                $failed[] = $label.': could not be deleted (no changes saved).';
+            }
+        }
+
+        $redirect = redirect()->back();
+
+        if ($done) {
+            $redirect->with('success', count($done).' invoice(s) deleted: '.implode(', ', $done).'.'
+                .($request->stock_action === 'return' ? ' Stock returned to warehouse.' : ''));
+        }
+        if ($failed) {
+            $redirect->with('error', count($failed).' invoice(s) not deleted — '.implode(' | ', $failed));
+        }
+
+        return $redirect;
+    }
+
+    /**
+     * Delete one invoice inside the caller's DB transaction. Throws DomainException when blocked.
+     *
+     * @return array{0: string, 1: string} [invoice number, stock action: returned|kept|none]
+     */
+    private function deleteOneInvoice(int $id, string $reasonText, ?string $remarks, string $requestedStockAction, ?int $returnWarehouseId, $user, bool $isAdmin): array
+    {
+        $invoice = Invoice::withCancelled()
+            ->with(['details', 'payments', 'einvoices', 'ewaybills'])
+            ->lockForUpdate()
+            ->findOrFail($id);
+
+        if (! $isAdmin && $user->warehouse_id && (int) $invoice->warehouse_id !== (int) $user->warehouse_id) {
+            throw new \DomainException('This invoice belongs to another warehouse.');
+        }
+
+        if ($invoice->isCancelled()) {
+            throw new \DomainException('A cancelled invoice cannot be deleted. It stays on record with its number.');
+        }
+
+        if ($invoice->einvoices->isNotEmpty() || $invoice->ewaybills->isNotEmpty()) {
+            throw new \DomainException('An E-Invoice / E-Way Bill record exists, so it cannot be deleted. Cancel the E-Way Bill, then the E-Invoice, then use Cancel Invoice.');
+        }
+
+        if ($invoice->payments->isNotEmpty() || (float) $invoice->paid_amount > 0) {
+            throw new \DomainException('A payment is recorded. Remove the payment before deleting the invoice.');
+        }
+
+        $invoiceNumber = $invoice->invoice_number;
+        $invoiceKey = $invoice->id;
+
+        $warehouseByDetail = [];
+        if ($requestedStockAction === 'return' && $returnWarehouseId) {
+            foreach ($invoice->details as $detail) {
+                $warehouseByDetail[$detail->id] = $returnWarehouseId;
+            }
+        }
+
+        // Releases the stock (or allocations) and runs the same safety checks as cancel.
+        [, $stockAction] = $this->cancelOneInvoice(
+            (int) $invoice->id,
+            $reasonText,
+            $remarks,
+            $requestedStockAction,
+            $warehouseByDetail,
+            $user,
+            $isAdmin,
+            true
+        );
+
+        Dn::where('invoice_id', $invoiceKey)->delete();
+        Appointment::where('invoice_id', $invoiceKey)->delete();
+        InvoiceDetails::where('invoice_id', $invoiceKey)->delete();
+        Invoice::withCancelled()->whereKey($invoiceKey)->delete();
+
+        activity()->causedBy($user)->withProperties([
+            'invoice_id' => $invoiceKey,
+            'invoice_number' => $invoiceNumber,
+            'reason' => $reasonText,
+            'remarks' => $remarks,
+            'stock' => $stockAction,
+        ])->log('Invoice '.$invoiceNumber.' deleted (stock: '.$stockAction.')');
+
+        return [$invoiceNumber, $stockAction];
+    }
     // Manual Invoice Methods
     public function createManualInvoice()
     {
@@ -3393,7 +3767,7 @@ class InvoiceController extends Controller
 
     public function einvoicesList()
     {
-        $eInvoice = EInvoice::with('invoice', 'invoice.salesOrder', 'invoice.customer')
+        $eInvoice = EInvoice::with(['invoice' => fn ($q) => $q->withCancelled(), 'invoice.salesOrder', 'invoice.customer'])
             ->get()
             ->sortByDesc(function ($eInvoice) {
                 return $this->invoiceNumberSortValue($eInvoice->invoice?->invoice_number);
@@ -3405,7 +3779,7 @@ class InvoiceController extends Controller
 
     public function eWayBillList()
     {
-        $eWayBill = Ewaybill::with('invoice', 'invoice.salesOrder', 'invoice.customer')
+        $eWayBill = Ewaybill::with(['invoice' => fn ($q) => $q->withCancelled(), 'invoice.salesOrder', 'invoice.customer'])
             ->get()
             ->sortByDesc(function ($eWayBill) {
                 return $this->invoiceNumberSortValue($eWayBill->invoice?->invoice_number);

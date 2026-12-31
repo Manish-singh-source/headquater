@@ -40,6 +40,9 @@
                                 <p class="text-dark mb-1">Total Invoices</p>
                                 <div class="d-inline-flex align-items-center flex-wrap gap-2">
                                     <h4 class="text-dark">{{ $totalInvoices }}</h4>
+                                    @if (($cancelledInvoices ?? 0) > 0)
+                                        <span class="badge bg-danger" title="Cancelled invoices are listed but not counted in the totals">{{ $cancelledInvoices }} cancelled</span>
+                                    @endif
                                 </div>
                             </div>    
                         </div>
@@ -520,8 +523,8 @@
                                     <th>Customer&nbsp;Name</th>
                                     <th>GSTIN/UIN&nbsp;of&nbsp;Recipient</th>
                                     <th>Invoice&nbsp;No</th>
-                                    <th>E-Invoice&nbsp;Generated</th>
-                                    <th>E-Way&nbsp;Bill&nbsp;Generated</th>
+                                    <th style="white-space:nowrap;">E&#8209;Invoice&nbsp;(IRN)</th>
+                                    <th style="white-space:nowrap;">E&#8209;Way&nbsp;Bill&nbsp;No</th>
                                     <th>Invoice&nbsp;Date</th>
                                     <th>Customer&nbsp;Phone&nbsp;No</th>
                                     <th>Customer&nbsp;Email</th>
@@ -609,7 +612,7 @@
                 serverSide: true,
                 columnDefs: [{
                     orderable: false,
-                    targets: [5, 6, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 36, 37, 38, 39, 40, 41],
+                    targets: [13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 36, 37, 38, 39, 40, 41],
                 }],
                 searchDelay: 350,
                 lengthChange: true,

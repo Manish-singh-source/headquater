@@ -9,12 +9,43 @@
                             <div class="card-header">
                                 <h4 class="card-title">Invoice Details</h4>
                             </div>
+                            @php
+                                $isCancelled = $invoiceDetails->isCancelled();
+                                $activeEwb = $invoiceDetails->ewaybills->contains(fn ($e) => $e->ewaybill_status !== 'CAN');
+                                $activeEinv = $invoiceDetails->einvoices->contains(fn ($e) => $e->einvoice_status !== 'CAN');
+                                $hasPayment = $invoiceDetails->payments->isNotEmpty() || (float) $invoiceDetails->paid_amount > 0;
+                                $cancelStockLines = $invoiceDetails->details->filter(fn ($d) => $d->sales_order_product_id && $d->product_id);
+                                $stockActionLabels = [
+                                    'returned' => 'Stock returned to warehouse',
+                                    'kept' => 'Stock kept as dispatched (invoice can be generated again)',
+                                    'none' => 'No stock movement',
+                                ];
+                            @endphp
                             <div class="card-body">
+                                @if ($isCancelled)
+                                    <div class="alert alert-danger">
+                                        <b>This invoice is cancelled.</b>
+                                        <div>Reason: {{ $invoiceDetails->cancel_reason }}
+                                            @if ($invoiceDetails->cancel_remarks)
+                                                ({{ $invoiceDetails->cancel_remarks }})
+                                            @endif
+                                        </div>
+                                        <div>Cancelled on {{ $invoiceDetails->cancelled_at?->format('d-m-Y H:i') }}
+                                            @if ($invoiceDetails->cancelledByUser)
+                                                by {{ $invoiceDetails->cancelledByUser->name }}
+                                            @endif
+                                        </div>
+                                        <div>{{ $stockActionLabels[$invoiceDetails->cancel_stock_action] ?? '' }}</div>
+                                    </div>
+                                @endif
                                 <ul class="col-12 list-group list-group-flush">
                                     <li class="list-group-item d-flex justify-content-between align-items-center mb-2 pe-3">
                                         <span><b>Invoice Id</b></span>
                                         <span>
                                             <span id="orderId">{{ $invoiceDetails->invoice_number }}</span>
+                                            @if ($isCancelled)
+                                                <span class="badge bg-danger ms-1">Cancelled</span>
+                                            @endif
                                         </span>
                                     </li>
                                     <li class="list-group-item d-flex justify-content-between align-items-center mb-2 pe-3">
@@ -22,7 +53,7 @@
                                         <span>
                                             <a href="{{ route('invoice.downloadPdf', $invoiceDetails->id) }}"
                                                 class="btn btn-icon btn-sm bg-primary-subtle me-1">Download</a>
-                                            @if ($total_einvoices == 0)
+                                            @if ($total_einvoices == 0 && ! $isCancelled)
                                                 <form action="{{ route('invoice.generateEInvoice', $invoiceDetails->id) }}"
                                                     method="POST" style="display: inline;">
                                                     @csrf
@@ -30,6 +61,11 @@
                                                         class="btn btn-icon btn-sm bg-success-subtle me-1">Generate
                                                         E-Invoice</button>
                                                 </form>
+                                            @endif
+                                            @if (! $isCancelled)
+                                                <button type="button" class="btn btn-icon btn-sm bg-danger-subtle me-1"
+                                                    data-bs-toggle="modal" data-bs-target="#cancelInvoiceModal">Cancel
+                                                    Invoice</button>
                                             @endif
                                         </span>
                                     </li>
@@ -545,6 +581,123 @@
             </div>
         </div>
     </div>
+
+    {{-- Cancel Invoice --}}
+    @if (! $isCancelled)
+        <div class="modal fade" id="cancelInvoiceModal" tabindex="-1" aria-labelledby="cancelInvoiceModalLabel"
+            aria-hidden="true">
+            <div class="modal-dialog modal-lg">
+                <div class="modal-content">
+                    <form action="{{ route('invoice.cancel', $invoiceDetails->id) }}" method="POST"
+                        id="cancelInvoiceForm">
+                        @csrf
+                        <div class="modal-header">
+                            <h5 class="modal-title" id="cancelInvoiceModalLabel">Cancel Invoice
+                                {{ $invoiceDetails->invoice_number }}</h5>
+                            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                        </div>
+                        <div class="modal-body">
+                            @if ($activeEwb || $activeEinv || $hasPayment)
+                                <div class="alert alert-warning">
+                                    <b>This invoice cannot be cancelled yet:</b>
+                                    <ul class="mb-0">
+                                        @if ($activeEwb)
+                                            <li>Cancel the active <b>E-Way Bill</b> first.</li>
+                                        @endif
+                                        @if ($activeEinv)
+                                            <li>Then cancel the <b>E-Invoice (IRN)</b>@if ($activeEwb) (after the E-Way Bill)@endif.</li>
+                                        @endif
+                                        @if ($hasPayment)
+                                            <li>A payment is recorded on this invoice. Remove the payment first.</li>
+                                        @endif
+                                    </ul>
+                                </div>
+                            @endif
+
+                            <div class="mb-3">
+                                <label class="form-label">Reason <span class="text-danger">*</span></label>
+                                <select name="cancel_reason" class="form-select" required>
+                                    <option value="">Select reason</option>
+                                    @foreach (['Wrong entry / data entry mistake', 'Wrong quantity or rate', 'Wrong customer / GSTIN', 'Duplicate invoice', 'Order cancelled by customer', 'Other'] as $reason)
+                                        <option value="{{ $reason }}" @selected(old('cancel_reason') === $reason)>{{ $reason }}</option>
+                                    @endforeach
+                                </select>
+                            </div>
+                            <div class="mb-3">
+                                <label class="form-label">Remarks</label>
+                                <textarea name="cancel_remarks" class="form-control" rows="2" maxlength="1000">{{ old('cancel_remarks') }}</textarea>
+                            </div>
+
+                            @if ($cancelStockLines->isNotEmpty())
+                                <div class="mb-3">
+                                    <label class="form-label d-block"><b>What happens to the stock?</b></label>
+                                    <div class="form-check">
+                                        <input class="form-check-input" type="radio" name="stock_action"
+                                            id="stockReturn" value="return" checked>
+                                        <label class="form-check-label" for="stockReturn">Return stock to warehouse
+                                            (invoice was a mistake, goods are back)</label>
+                                    </div>
+                                    <div class="form-check">
+                                        <input class="form-check-input" type="radio" name="stock_action"
+                                            id="stockKeep" value="keep">
+                                        <label class="form-check-label" for="stockKeep">Keep stock as dispatched (goods
+                                            already went out, only the invoice is wrong — a new invoice can be
+                                            generated)</label>
+                                    </div>
+                                </div>
+
+                                <div id="cancelWarehouseBox" class="table-responsive">
+                                    <table class="table table-sm align-middle">
+                                        <thead>
+                                            <tr>
+                                                <th>Product</th>
+                                                <th>Qty</th>
+                                                <th style="min-width:220px;">Return to warehouse</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            @foreach ($cancelStockLines as $line)
+                                                <tr>
+                                                    <td>{{ $line->product->product_name ?? ($line->product->sku ?? 'Product') }}
+                                                        @if ($line->product?->sku)
+                                                            <small class="text-muted">({{ $line->product->sku }})</small>
+                                                        @endif
+                                                    </td>
+                                                    <td>{{ rtrim(rtrim(number_format((float) $line->quantity, 2, '.', ''), '0'), '.') }}</td>
+                                                    <td>
+                                                        <select name="warehouse_id[{{ $line->id }}]"
+                                                            class="form-select form-select-sm">
+                                                            <option value="">Same warehouse it was dispatched from
+                                                            </option>
+                                                            @foreach ($cancelWarehouses as $warehouse)
+                                                                <option value="{{ $warehouse->id }}">{{ $warehouse->name }}
+                                                                </option>
+                                                            @endforeach
+                                                        </select>
+                                                    </td>
+                                                </tr>
+                                            @endforeach
+                                        </tbody>
+                                    </table>
+                                    <small class="text-muted">Choosing a different warehouse moves the stock from the
+                                        dispatching warehouse to the selected one.</small>
+                                </div>
+                            @else
+                                <input type="hidden" name="stock_action" value="keep">
+                                <p class="text-muted mb-0">This invoice has no stock lines, so only its status will change.
+                                </p>
+                            @endif
+                        </div>
+                        <div class="modal-footer">
+                            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+                            <button type="submit" class="btn btn-danger" id="cancelInvoiceSubmitBtn"
+                                @disabled($activeEwb || $activeEinv || $hasPayment)>Cancel Invoice</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </div>
+    @endif
 @endsection
 
 
@@ -590,12 +743,14 @@
                 modal.find('#cancelEInvoiceForm').attr('action', action)
             })
 
-            $('#cancelInvoiceModal').on('show.bs.modal', function(event) {
-                var button = $(event.relatedTarget) // Button that triggered the modal
-                var invoiceId = button.data('invoice-id') // Extract info from data-* attributes
-                var modal = $(this)
-                modal.find('.modal-body #invoice_id').val(invoiceId)
-            })
+            // Cancel Invoice: warehouse choices only matter when stock is returned.
+            $('input[name="stock_action"]').on('change', function() {
+                $('#cancelWarehouseBox').toggle($('input[name="stock_action"]:checked').val() === 'return');
+            });
+
+            $('#cancelInvoiceForm').on('submit', function() {
+                $('#cancelInvoiceSubmitBtn').prop('disabled', true).text('Cancelling...');
+            });
 
         });
     </script>

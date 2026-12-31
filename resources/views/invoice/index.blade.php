@@ -151,7 +151,11 @@
                                         @forelse ($manualInvoices as $invoice)
                                             <tr>
                                                 <td><input class="form-check-input" type="checkbox"></td>
-                                                <td>{{ $invoice->invoice_number }}</td>
+                                                <td>{{ $invoice->invoice_number }}
+                                                    @if ($invoice->isCancelled())
+                                                        <span class="badge bg-danger">Cancelled</span>
+                                                    @endif
+                                                </td>
                                                 <td>{{ $invoice->po_number ?? 'N/A' }}</td>
                                                 <td>{{ $invoice->customer->client_name ?? 'N/A' }}</td>
                                                 <td>{{ $invoice->appointment?->appointment_date ?? 'N/A' }}</td>
@@ -170,6 +174,7 @@
                                                             <circle cx="12" cy="12" r="3"></circle>
                                                         </svg>
                                                     </a>
+                                                    @if (! $invoice->isCancelled())
                                                     @if (!$invoice->appointment || !$invoice->appointment->appointment_date || !$invoice->appointment->pod || !$invoice->appointment->grn)
                                                         <a type="button" class="btn btn-icon btn-sm bg-success-subtle me-1"
                                                             data-bs-toggle="modal" data-bs-target="#appointmentView-{{ $invoice->id }}">
@@ -193,6 +198,7 @@
                                                             alt="payment" />
                                                     </a>
                                                     @include('invoice.partials.modals', ['invoice' => $invoice])
+                                                    @endif
                                                 </td>
                                             </tr>
                                         @empty

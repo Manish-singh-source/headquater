@@ -80,21 +80,39 @@
                                                 }
                                             }
 
-                                            $hasEInvoice = $invoice->einvoices->contains(function ($einvoice) {
-                                                return $einvoice->einvoice_status === 'ACT' || !empty($einvoice->irn);
-                                            });
-                                            $hasEWayBill = $invoice->ewaybills->contains(function ($ewaybill) {
-                                                return $ewaybill->ewaybill_status === 'ACT' || !empty($ewaybill->ewb_no);
-                                            });
+                                            $einvoiceInfo = $invoice->einvoiceReportValue();
+                                            $ewaybillInfo = $invoice->ewaybillReportValue();
                                         @endphp
                                         <tr>
                                             <td>{{ $salesOrder->order_number ?? 'N/A' }}</td>
                                             <td>{{ $salesOrder->customerGroup->name ?? 'N/A' }}</td>
                                             <td>{{ $invoice->customer->client_name ?? 'N/A' }}</td>
                                             <td>{{ $invoice->customer->gstin ?? 'N/A' }}</td>
-                                            <td>{{ $invoice->invoice_number ?? 'N/A' }}</td>
-                                            <td>{{ $hasEInvoice ? 'Yes' : 'No' }}</td>
-                                            <td>{{ $hasEWayBill ? 'Yes' : 'No' }}</td>
+                                            <td>{{ $invoice->invoice_number ?? 'N/A' }}
+                                                @if ($invoice->isCancelled())
+                                                    <span class="badge bg-danger" title="{{ $invoice->cancel_reason }}">Cancelled</span>
+                                                @endif
+                                            </td>
+                                            <td>
+                                                @if ($einvoiceInfo['value'] !== 'No')
+                                                    <span title="{{ $einvoiceInfo['value'] }}" style="cursor:help;">{{ \Illuminate\Support\Str::limit($einvoiceInfo['value'], 14, '…') }}</span>
+                                                @else
+                                                    No
+                                                    @if ($einvoiceInfo['cancelled'])
+                                                        <span class="badge bg-danger">Cancelled</span>
+                                                    @endif
+                                                @endif
+                                            </td>
+                                            <td>
+                                                @if ($ewaybillInfo['value'] !== 'No')
+                                                    {{ $ewaybillInfo['value'] }}
+                                                @else
+                                                    No
+                                                    @if ($ewaybillInfo['cancelled'])
+                                                        <span class="badge bg-danger">Cancelled</span>
+                                                    @endif
+                                                @endif
+                                            </td>
                                             <td>{{ $invoice->created_at?->format('d-m-Y') ?? 'N/A' }}</td>
                                             <td>{{ $invoice->customer->contact_no ?? 'N/A' }}</td>
                                             <td>{{ $invoice->customer->email ?? 'N/A' }}</td>

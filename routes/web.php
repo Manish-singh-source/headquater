@@ -23,6 +23,7 @@ use App\Http\Controllers\StaffController;
 use App\Http\Controllers\TrackOrderController;
 use App\Http\Controllers\VendorController;
 use App\Http\Controllers\WarehouseController;
+use App\Http\Controllers\ReturnWorkflowController;
 use Illuminate\Support\Facades\Route;
 
 Route::controller(LocationController::class)->group(function () {
@@ -337,6 +338,36 @@ Route::middleware(['auth'])->group(function () {
         Route::put('/customer-returns-status', 'changeCustomerReturnStatus')->name('change.customer.return.status');
     });
 
+    // MOM-4: audited purchase and sales return workflows
+    Route::controller(ReturnWorkflowController::class)->prefix('returns')->name('returns.')->group(function () {
+        Route::get('/', 'index')->name('index');
+        Route::get('/create', 'create')->name('create');
+        Route::get('/purchase-orders/{purchaseOrder}/lines', 'purchaseLines')->name('purchase.lines');
+        Route::get('/invoices/{invoice}/lines', 'salesLines')->name('sales.lines');
+        Route::get('/vendor-invoice-lines', 'vendorInvoiceLines')->name('vendor.invoice.lines');
+        Route::post('/validate-rows', 'validateRows')->name('validate.rows');
+        Route::post('/parse-excel', 'parseExcel')->name('parse.excel');
+        Route::post('/', 'store')->name('store');
+        Route::put('/{module}/{id}', 'update')->name('update');
+        Route::patch('/{module}/{id}/status', 'status')->name('status');
+        Route::patch('/{module}/{id}/details', 'updateDetails')->name('details');
+        Route::delete('/{module}/{id}', 'destroy')->name('destroy');
+    });
+    Route::get('/unsellable-stock', [\App\Http\Controllers\UnsellableStockController::class, 'index'])->name('unsellable.stock.index');
+    Route::post('/unsellable-stock', [\App\Http\Controllers\UnsellableStockController::class, 'move'])->name('unsellable.stock.move');
+    Route::controller(ReturnWorkflowController::class)->group(function () {
+        Route::get('/purchase-returns', 'purchaseIndex')->name('purchase.returns.index');
+        Route::get('/purchase-returns/create', 'purchaseCreate')->name('purchase.returns.create');
+        Route::get('/purchase-returns/{id}/edit', 'purchaseEdit')->whereNumber('id')->name('purchase.returns.edit');
+        Route::get('/sales-returns/{id}/edit', 'salesEdit')->whereNumber('id')->name('sales.returns.edit');
+        Route::get('/purchase-returns/template', 'purchaseTemplate')->name('purchase.returns.template');
+        Route::get('/purchase-returns/{id}/challan', 'purchaseChallan')->whereNumber('id')->name('purchase.returns.challan');
+        Route::get('/sales-returns/{id}/receipt', 'salesReceipt')->whereNumber('id')->name('sales.returns.receipt');
+        Route::get('/sales-returns/template', 'salesTemplate')->name('sales.returns.template');
+        Route::get('/sales-returns', 'salesIndex')->name('sales.returns.index');
+        Route::get('/sales-returns/create', 'salesCreate')->name('sales.returns.create');
+    });
+
     // Track order
     Route::controller(TrackOrderController::class)->group(function () {
         Route::get('/track-order', 'index')->name('trackOrder.index');
@@ -386,6 +417,9 @@ Route::middleware(['auth'])->group(function () {
         Route::post('/invoice-edit/{id}/add-products', 'addInvoiceProductsFromExcel')->name('invoice.add-products');
         Route::delete('/invoice-edit/{id}/details/{detailId}/return-stock', 'returnInvoiceDetailToWarehouse')->name('invoice.details.return-stock');
         Route::delete('/invoice-delete/{id}', 'deleteInvoice')->name('invoice.delete');
+        Route::post('/invoices-bulk-delete', 'bulkDeleteInvoices')->name('invoice.bulkDelete');
+        Route::post('/invoice-cancel/{id}', 'cancelInvoice')->name('invoice.cancel');
+        Route::post('/invoices-bulk-cancel', 'bulkCancelInvoices')->name('invoice.bulkCancel');
 
         // Manual Invoice Routes
         Route::get('/invoices/manual/create', 'createManualInvoice')->name('invoices.manual.create');

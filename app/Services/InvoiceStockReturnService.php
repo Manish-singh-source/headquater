@@ -18,7 +18,7 @@ class InvoiceStockReturnService
         Invoice $invoice,
         InvoiceDetails $detail,
         float $quantity,
-        Warehouse $destinationWarehouse,
+        ?Warehouse $destinationWarehouse,
         ?string $remark = null,
     ): SalesOrderProduct {
         if (! $invoice->sales_order_id || ! $detail->sales_order_product_id || ! $detail->product_id) {
@@ -127,14 +127,15 @@ class InvoiceStockReturnService
                 throw new DomainException("Not enough blocked stock for {$product->sku} in the source warehouse.");
             }
 
-            if ((int) $sourceWarehouseId !== (int) $destinationWarehouse->id && (float) $sourceStock->original_quantity < $sourceQuantity) {
+            if ($destinationWarehouse && (int) $sourceWarehouseId !== (int) $destinationWarehouse->id && (float) $sourceStock->original_quantity < $sourceQuantity) {
                 throw new DomainException("Not enough source stock to transfer {$product->sku} to the selected warehouse.");
             }
         }
 
-        $destinationStock = $sourceStocks->get((int) $destinationWarehouse->id);
+        // null destination = every source warehouse gets its own quantity back.
+        $destinationStock = $destinationWarehouse ? $sourceStocks->get((int) $destinationWarehouse->id) : null;
 
-        if (! $destinationStock) {
+        if ($destinationWarehouse && ! $destinationStock) {
             $destinationStock = WarehouseStock::where('warehouse_id', $destinationWarehouse->id)
                 ->where('sku', $product->sku)
                 ->lockForUpdate()
@@ -148,7 +149,7 @@ class InvoiceStockReturnService
             $sourceStock = $sourceStocks->get($sourceWarehouseId);
             $sourceStock->block_quantity = max(0, (float) $sourceStock->block_quantity - $sourceQuantity);
 
-            if ($sourceWarehouseId === (int) $destinationWarehouse->id) {
+            if (! $destinationWarehouse || $sourceWarehouseId === (int) $destinationWarehouse->id) {
                 $sourceStock->available_quantity = (float) $sourceStock->available_quantity + $sourceQuantity;
             } else {
                 $sourceStock->original_quantity = max(0, (float) $sourceStock->original_quantity - $sourceQuantity);

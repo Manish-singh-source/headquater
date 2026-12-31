@@ -16,7 +16,8 @@ class InvoiceNumberService
     {
         $maxNumber = 0;
 
-        Invoice::query()
+        // withCancelled(): a cancelled invoice keeps its number, so it must still count here.
+        Invoice::withCancelled()
             ->where('invoice_number', 'like', 'IIPL-%')
             ->lockForUpdate()
             ->pluck('invoice_number')
